@@ -1313,6 +1313,8 @@ pub mod from_messages {
 
 	/// Flatten a tool result to the text Gemini's `functionResponse.response` can carry.
 	///
+	/// A `tool_reference` becomes its tool name, as in the Bedrock and Completions conversions.
+	///
 	/// `vg::FunctionResponse` is `{name, id, response}` with no `parts`, so an image or document
 	/// has nowhere to go. Reject rather than drop, matching `conversion::responses`: silently
 	/// discarding the content would let the model answer as if it had seen a screenshot it never
@@ -1328,6 +1330,9 @@ pub mod from_messages {
 				.iter()
 				.map(|p| match p {
 					ToolResultContentPart::Text { text, .. } => Ok(text.as_str()),
+					// A tool search result names the tool it found; send the name as text, as the
+					// Bedrock and Completions conversions do.
+					ToolResultContentPart::ToolReference { tool_name, .. } => Ok(tool_name.as_str()),
 					_ => Err(AIError::UnsupportedConversion(strng::literal!(
 						"messages non-text tool_result content cannot be represented by gemini"
 					))),
