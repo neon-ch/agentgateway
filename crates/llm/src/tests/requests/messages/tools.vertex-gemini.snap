@@ -60,7 +60,7 @@ info:
           {
             "name": "get_weather",
             "description": "Get the current weather in a given location",
-            "parameters": {
+            "parametersJsonSchema": {
               "type": "object",
               "properties": {
                 "location": {
@@ -79,7 +79,7 @@ info:
           },
           {
             "name": "get_time",
-            "parameters": {
+            "parametersJsonSchema": {
               "type": "object",
               "properties": {
                 "location": {
@@ -88,12 +88,13 @@ info:
               },
               "required": [
                 "location"
-              ]
+              ],
+              "additionalProperties": false
             }
           },
           {
             "name": "get_forecast",
-            "parameters": {
+            "parametersJsonSchema": {
               "type": "object",
               "properties": {
                 "location": {
@@ -102,7 +103,8 @@ info:
               },
               "required": [
                 "location"
-              ]
+              ],
+              "additionalProperties": false
             }
           }
         ]

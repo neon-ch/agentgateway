@@ -71,6 +71,9 @@
 |`config.database.maxConnections`|integer|Maximum number of connections to open in this database's connection pool. Defaults to 5.<br>When the request log and config stores have matching database settings, they share one pool<br>with this limit.|
 |`config.storage`|object|Controls whether UI-managed configuration is written to the config file or a DB overlay.|
 |`config.storage.mode`|enum|Possible values: `file`, `hybrid`, `readOnly`.|
+|`config.fileAccess`|object|Restricts which resource files configuration API validation and xDS backend TLS may use.<br>The longest matching prefix wins. A tie goes to `deny`.|
+|`config.fileAccess.allow`|[]string|Absolute path prefixes to allow. An empty list allows any path that passes the deny rules.|
+|`config.fileAccess.deny`|[]string|Absolute path prefixes to deny alongside the default prefixes `/dev`, `/proc`, and `/sys`.|
 |`config.caAddress`|string|Address of the Certificate Authority used to issue SPIFFE certificates.|
 |`config.caAuthToken`|string|Authentication token for communicating with the Certificate Authority.|
 |`config.xdsAddress`|string|Address of the xDS control plane used for dynamic configuration.|
@@ -82,6 +85,7 @@
 |`config.trustDomain`|string|SPIFFE trust domain for this gateway.|
 |`config.additionalTrustDomains`|string|Comma-separated list of additional SPIFFE trust domains accepted on inbound HBONE<br>connections. The local trust_domain is always implicitly included.|
 |`config.skipValidateTrustDomain`|boolean|When true, skip SPIFFE trust-domain verification on inbound HBONE connections.|
+|`config.eccCurve`|enum|Elliptic curve for generated keys: the Certificate Authority CSR and dynamic CA leaf<br>certificates. Defaults to P384.<br>Possible values: `P256`, `P384`.|
 |`config.serviceAccount`|string|Kubernetes service account for this gateway, used in its SPIFFE identity.|
 |`config.clusterId`|string|Identifier for the cluster this gateway runs in. Defaults to "Kubernetes".|
 |`config.network`|string|Network name for this gateway, used for locality-aware routing.|
@@ -125,7 +129,7 @@
 |`config.logging.database.maxConnections`|integer|Maximum number of connections to open in this database's connection pool. Defaults to 5.<br>Can only be set together with `url`. Without a `url`, the `config.database` pool and its limit<br>are used. With a `url`, the pool is shared only when both `url` and `maxConnections` match<br>`config.database`.|
 |`config.metrics`|object|Metrics configuration, including metric removal and custom fields.|
 |`config.metrics.remove`|[]string|Metric names to exclude from collection.|
-|`config.metrics.fields`|object|Custom fields to add to all metrics.|
+|`config.metrics.fields`|object|Custom fields to add to all metrics. Values are not bounded; each distinct value creates a<br>new time series.|
 |`config.metrics.fields.add`|object|Map of field name to a CEL expression that computes the value to add to metrics.|
 |`config.backend`|object|Configuration for upstream connections, including keepalives, timeouts, and pooling.|
 |`config.backend.keepalives`|object|TCP keepalive configuration for upstream connections.|
@@ -163,6 +167,7 @@
 |`binds[].listeners[].tls.key`|string|Path to the TLS private key file.|
 |`binds[].listeners[].tls.root`|string|Path to a root CA certificate file used to validate client certificates (mTLS).<br>Omit for one-way server TLS. Not used when `spiffe` is set.|
 |`binds[].listeners[].tls.spiffe`|object|Source the serving identity from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`.|
+|`binds[].listeners[].tls.spiffe.additionalTrustDomains`|[]string|Federated trust domains (beyond the gateway's own) whose inbound client SVIDs are accepted;<br>the local trust domain is always implicit.|
 |`binds[].listeners[].tls.cipherSuites`|[]string|Optional cipher suite allowlist (order is preserved).|
 |`binds[].listeners[].tls.minTLSVersion`|enum|Minimum supported TLS version (only TLS 1.2 and 1.3 are supported).<br>Possible values: `TLS_V1_0`, `TLS_V1_1`, `TLS_V1_2`, `TLS_V1_3`.|
 |`binds[].listeners[].tls.minTlsVersion`|enum|Minimum supported TLS version (only TLS 1.2 and 1.3 are supported).<br>Possible values: `TLS_V1_0`, `TLS_V1_1`, `TLS_V1_2`, `TLS_V1_3`.|
@@ -334,8 +339,8 @@
 |`binds[].listeners[].routes[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`binds[].listeners[].routes[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`binds[].listeners[].routes[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`binds[].listeners[].routes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`binds[].listeners[].routes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`binds[].listeners[].routes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`binds[].listeners[].routes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`binds[].listeners[].routes[].policies.backendTunnel`|object|Tunnel settings used when connecting to the backend.|
 |`binds[].listeners[].routes[].policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
 |`binds[].listeners[].routes[].policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
@@ -346,7 +351,7 @@
 |`binds[].listeners[].routes[].policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
 |`binds[].listeners[].routes[].policies.backendTunnel.policies`|[`<BackendPolicies>`](#backendpolicies)|Policies to connect to the proxy backend|
 |`binds[].listeners[].routes[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to the backend.|
-|`binds[].listeners[].routes[].policies.localRateLimit`|object|Local rate limits for incoming requests.|
+|`binds[].listeners[].routes[].policies.localRateLimit`|object|Local rate limits for incoming requests. Each gateway instance enforces its own limit. For a shared limit across instances, configure a remote rate limit service.|
 |`binds[].listeners[].routes[].policies.localRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`binds[].listeners[].routes[].policies.localRateLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
 |`binds[].listeners[].routes[].policies.localRateLimit.conditional[].maxTokens`|integer|Maximum number of tokens that can accumulate in the local bucket.|
@@ -359,6 +364,13 @@
 |`binds[].listeners[].routes[].policies.localRateLimit[].fillInterval`|string|How often the local bucket is refilled.|
 |`binds[].listeners[].routes[].policies.localRateLimit[].type`|enum|Whether this limit counts requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
 |`binds[].listeners[].routes[].policies.localRateLimit[].key`|string|CEL expression selecting the bucket, for example `jwt.sub` for a per-user limit or<br>`jwt.team` for a per-team limit. Each distinct value gets its own bucket with the limits<br>above. Requests without a key, or whose key cannot be evaluated, share one bucket. Buckets<br>are local to one proxy instance, which keeps a bounded number of them per rule and drops the<br>least used ones.|
+|`binds[].listeners[].routes[].policies.concurrencyLimit`|object|Limits on in-flight requests, counted per key on this proxy instance.|
+|`binds[].listeners[].routes[].policies.concurrencyLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`binds[].listeners[].routes[].policies.concurrencyLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`binds[].listeners[].routes[].policies.concurrencyLimit.conditional[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`binds[].listeners[].routes[].policies.concurrencyLimit.conditional[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
+|`binds[].listeners[].routes[].policies.concurrencyLimit[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`binds[].listeners[].routes[].policies.concurrencyLimit[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
 |`binds[].listeners[].routes[].policies.remoteRateLimit`|object|Remote rate limit checks for incoming requests.|
 |`binds[].listeners[].routes[].policies.remoteRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`binds[].listeners[].routes[].policies.remoteRateLimit.conditional[].service`|object|Service reference. Service must be defined in the top level services list.|
@@ -460,7 +472,7 @@
 |`binds[].listeners[].routes[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`binds[].listeners[].routes[].policies.apiKey.keys[].key`|string|API key value to accept.|
 |`binds[].listeners[].routes[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`binds[].listeners[].routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`binds[].listeners[].routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`binds[].listeners[].routes[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`binds[].listeners[].routes[].policies.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`binds[].listeners[].routes[].policies.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -488,7 +500,7 @@
 |`binds[].listeners[].routes[].policies.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`binds[].listeners[].routes[].policies.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`binds[].listeners[].routes[].policies.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`binds[].listeners[].routes[].policies.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`binds[].listeners[].routes[].policies.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`binds[].listeners[].routes[].policies.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`binds[].listeners[].routes[].policies.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`binds[].listeners[].routes[].policies.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -516,7 +528,7 @@
 |`binds[].listeners[].routes[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`binds[].listeners[].routes[].policies.extAuthz.host`|string|Hostname or IP address|
 |`binds[].listeners[].routes[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`binds[].listeners[].routes[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`binds[].listeners[].routes[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`binds[].listeners[].routes[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`binds[].listeners[].routes[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`binds[].listeners[].routes[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -663,7 +675,7 @@
 |`binds[].listeners[].routes[].policies.retry`|object|Retry matching failed upstream requests.|
 |`binds[].listeners[].routes[].policies.retry.attempts`|integer|Maximum number of retries after the original request. `0` disables retries.|
 |`binds[].listeners[].routes[].policies.retry.backoff`|string|Delay between retry attempts.|
-|`binds[].listeners[].routes[].policies.retry.codes`|[]integer|HTTP response status codes that should be retried.|
+|`binds[].listeners[].routes[].policies.retry.codes`|[]integer|HTTP response status codes that should be retried. Defaults to none.|
 |`binds[].listeners[].routes[].policies.retry.precondition`|string|CEL expression evaluated against the request before any attempt; when `false`,<br>retries are disabled (only the initial attempt is made), e.g. `request.method == "GET"`.<br>Retrying requires buffering the request body in memory for replay, so this lets us skip<br>that cost when the request is known to be non-retriable (e.g. streaming or websockets).|
 |`binds[].listeners[].routes[].policies.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
 |`binds[].listeners[].routes[].policies.delay`|object|Inject artificial latency before forwarding requests.|
@@ -711,6 +723,9 @@
 |`binds[].listeners[].routes[].backends[].mcp.targets[].name`|string|Name identifying this MCP target, used to prefix tool and resource names when multiplexing.|
 |`binds[].listeners[].routes[].backends[].mcp.targets[].condition`|string||
 |`binds[].listeners[].routes[].backends[].mcp.targets[].policies`|[`<BackendPolicies>`](#backendpolicies)|Transport policies for connecting to this target's backend. Not supported<br>on stdio targets. MCP policies (mcpAuthorization, mcpGuardrails) apply to<br>the full target set and belong on the route or `mcp.policies`.|
+|`binds[].listeners[].routes[].backends[].mcp.targets[].listCache`|object|Caching for list responses that the server does not mark as cacheable for everyone.|
+|`binds[].listeners[].routes[].backends[].mcp.targets[].listCache.ttl`|string|How long to cache a response. Capped by the server's `ttlMs` when it is positive.|
+|`binds[].listeners[].routes[].backends[].mcp.targets[].listCache.key`|string|CEL expression identifying who may share a cached response. Requests that evaluate to the<br>same string share entries; responses are not cached for requests where it does not<br>evaluate to a string. Use verified identity such as `jwt.sub`: a client-controlled value<br>such as a request header lets any client read another user's cached list. To share entries<br>across all requests, use a constant string such as `"'all'"`.|
 |`binds[].listeners[].routes[].backends[].mcp.statefulMode`|enum|Whether to keep a persistent session across requests (Stateful) or create one per request (Stateless).<br>Possible values: `stateless`, `stateful`.|
 |`binds[].listeners[].routes[].backends[].mcp.prefixMode`|enum|How to namespace tool names when multiplexing: `always` prefix with the target name, or only prefix when needed (`conditional`).<br>Possible values: `conditional`, `always`, `never`.|
 |`binds[].listeners[].routes[].backends[].mcp.failureMode`|enum|Behavior when one or more MCP targets fail to initialize or fail during fanout.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
@@ -759,7 +774,7 @@
 |`binds[].listeners[].routes[].backends[].ai.provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`binds[].listeners[].routes[].backends[].ai.provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`binds[].listeners[].routes[].backends[].ai.provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`binds[].listeners[].routes[].backends[].ai.provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`binds[].listeners[].routes[].backends[].ai.provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`binds[].listeners[].routes[].backends[].ai.provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`binds[].listeners[].routes[].backends[].ai.hostOverride`|string|Override the upstream host for this provider.|
 |`binds[].listeners[].routes[].backends[].ai.pathOverride`|string|Override the upstream path for this provider.|
@@ -794,8 +809,8 @@
 |`binds[].listeners[].routes[].backends[].ai.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`binds[].listeners[].routes[].backends[].ai.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`binds[].listeners[].routes[].backends[].ai.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`binds[].listeners[].routes[].backends[].ai.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`binds[].listeners[].routes[].backends[].ai.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`binds[].listeners[].routes[].backends[].ai.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`binds[].listeners[].routes[].backends[].ai.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`binds[].listeners[].routes[].backends[].ai.policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`binds[].listeners[].routes[].backends[].ai.policies.http`|object|HTTP protocol settings for this backend.|
 |`binds[].listeners[].routes[].backends[].ai.policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -844,7 +859,7 @@
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.host`|string|Hostname or IP address|
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -867,7 +882,7 @@
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`binds[].listeners[].routes[].backends[].ai.policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`binds[].listeners[].routes[].backends[].ai.policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`binds[].listeners[].routes[].backends[].ai.policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`binds[].listeners[].routes[].backends[].ai.policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`binds[].listeners[].routes[].backends[].ai.policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`binds[].listeners[].routes[].backends[].ai.policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -969,7 +984,7 @@
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].hostOverride`|string|Override the upstream host for this provider.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].pathOverride`|string|Override the upstream path for this provider.|
@@ -1004,8 +1019,8 @@
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.http`|object|HTTP protocol settings for this backend.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -1054,7 +1069,7 @@
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.host`|string|Hostname or IP address|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -1077,7 +1092,7 @@
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`binds[].listeners[].routes[].backends[].ai.groups[].providers[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -1176,8 +1191,8 @@
 |`binds[].listeners[].routes[].backends[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`binds[].listeners[].routes[].backends[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`binds[].listeners[].routes[].backends[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`binds[].listeners[].routes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`binds[].listeners[].routes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`binds[].listeners[].routes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`binds[].listeners[].routes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`binds[].listeners[].routes[].backends[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`binds[].listeners[].routes[].backends[].policies.http`|object|HTTP protocol settings for this backend.|
 |`binds[].listeners[].routes[].backends[].policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -1226,7 +1241,7 @@
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.host`|string|Hostname or IP address|
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`binds[].listeners[].routes[].backends[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`binds[].listeners[].routes[].backends[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -1249,7 +1264,7 @@
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`binds[].listeners[].routes[].backends[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`binds[].listeners[].routes[].backends[].policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`binds[].listeners[].routes[].backends[].policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`binds[].listeners[].routes[].backends[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`binds[].listeners[].routes[].backends[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`binds[].listeners[].routes[].backends[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -1327,8 +1342,8 @@
 |`binds[].listeners[].tcpRoutes[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`binds[].listeners[].tcpRoutes[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`binds[].listeners[].tcpRoutes[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`binds[].listeners[].tcpRoutes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`binds[].listeners[].tcpRoutes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`binds[].listeners[].tcpRoutes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`binds[].listeners[].tcpRoutes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`binds[].listeners[].tcpRoutes[].backends`|[]object|Weighted backends this TCP route forwards traffic to.|
 |`binds[].listeners[].tcpRoutes[].backends[].service`|object|Service reference. Service must be defined in the top level services list.|
 |`binds[].listeners[].tcpRoutes[].backends[].service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
@@ -1348,8 +1363,8 @@
 |`binds[].listeners[].tcpRoutes[].backends[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`binds[].listeners[].tcpRoutes[].backends[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`binds[].listeners[].tcpRoutes[].backends[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`binds[].listeners[].tcpRoutes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`binds[].listeners[].tcpRoutes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`binds[].listeners[].tcpRoutes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`binds[].listeners[].tcpRoutes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`binds[].listeners[].tcpRoutes[].backends[].policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
 |`binds[].listeners[].tcpRoutes[].backends[].policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
 |`binds[].listeners[].tcpRoutes[].backends[].policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
@@ -1423,7 +1438,7 @@
 |`binds[].listeners[].policies.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`binds[].listeners[].policies.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`binds[].listeners[].policies.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`binds[].listeners[].policies.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`binds[].listeners[].policies.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`binds[].listeners[].policies.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`binds[].listeners[].policies.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`binds[].listeners[].policies.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -1451,7 +1466,7 @@
 |`binds[].listeners[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`binds[].listeners[].policies.extAuthz.host`|string|Hostname or IP address|
 |`binds[].listeners[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`binds[].listeners[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`binds[].listeners[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`binds[].listeners[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`binds[].listeners[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`binds[].listeners[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -1569,7 +1584,7 @@
 |`binds[].listeners[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`binds[].listeners[].policies.apiKey.keys[].key`|string|API key value to accept.|
 |`binds[].listeners[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`binds[].listeners[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`binds[].listeners[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`binds[].listeners[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`binds[].listeners[].policies.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`binds[].listeners[].policies.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -1631,7 +1646,7 @@
 |`frontendPolicies.networkExtAuthz.service.port`|integer|Port on the target Service to route to.|
 |`frontendPolicies.networkExtAuthz.host`|string|Hostname or IP address|
 |`frontendPolicies.networkExtAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`frontendPolicies.networkExtAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`frontendPolicies.networkExtAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`frontendPolicies.networkExtAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`frontendPolicies.networkExtAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`frontendPolicies.networkExtAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -1680,13 +1695,22 @@
 |`frontendPolicies.accessLog.otlp.service.port`|integer|Port on the target Service to route to.|
 |`frontendPolicies.accessLog.otlp.host`|string|Hostname or IP address|
 |`frontendPolicies.accessLog.otlp.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`frontendPolicies.accessLog.otlp.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`frontendPolicies.accessLog.otlp.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`frontendPolicies.accessLog.otlp.filter`|string|CEL expression that decides whether a request is exported over OTLP.|
 |`frontendPolicies.accessLog.otlp.fields`|object|OTLP-specific access log fields. If unset, the parent access log fields are used.|
 |`frontendPolicies.accessLog.otlp.fields.remove`|[]string|Access log field names to remove.|
 |`frontendPolicies.accessLog.otlp.fields.add`|object|Access log fields to add, computed from CEL expressions.|
 |`frontendPolicies.accessLog.otlp.protocol`|enum|OTLP protocol used to export logs.<br>Possible values: `grpc`, `http`.|
 |`frontendPolicies.accessLog.otlp.path`|string|OTLP HTTP path used to export logs.|
+|`frontendPolicies.accessLog.otlp.export`|object|Batching and queueing of exported logs.|
+|`frontendPolicies.accessLog.otlp.export.batch`|object|Limits on a single export request.|
+|`frontendPolicies.accessLog.otlp.export.batch.maxRecords`|integer|Maximum number of records in one export request. Defaults to 512.|
+|`frontendPolicies.accessLog.otlp.export.batch.maxBytes`|integer|Maximum encoded size of one export request, in bytes. A single larger record is sent alone.<br>Defaults to 4MiB.|
+|`frontendPolicies.accessLog.otlp.export.batch.interval`|string|Maximum time a record waits before a partial batch is sent. Defaults to 1s for logs and 5s<br>for traces.|
+|`frontendPolicies.accessLog.otlp.export.queue`|object|Limits on records waiting or being exported. Records over these limits are dropped.|
+|`frontendPolicies.accessLog.otlp.export.queue.maxRecords`|integer|Maximum number of records waiting or being exported. Defaults to 65536.|
+|`frontendPolicies.accessLog.otlp.export.queue.maxBytes`|integer|Maximum encoded size of records waiting or being exported, in bytes. Defaults to 64MiB.|
+|`frontendPolicies.accessLog.otlp.export.concurrency`|integer|Maximum number of export requests in flight. Defaults to 1.|
 |`frontendPolicies.accessLog.database`|object|Database-specific access log settings.|
 |`frontendPolicies.accessLog.database.llm`|enum|LLM detail stored in the database. `metadata` stores request metadata, usage, timing, and<br>cost without prompt or completion content in the dedicated payload table. `full`<br>additionally captures and stores prompt and completion content there. When omitted, legacy<br>behavior is preserved: content captured by CEL expressions is also stored in the payload.<br>Possible values: `metadata`, `full`.|
 |`frontendPolicies.accessLog.database.add`|object|Database-only fields to add, computed from CEL expressions.|
@@ -1701,13 +1725,22 @@
 |`frontendPolicies.logging.otlp.service.port`|integer|Port on the target Service to route to.|
 |`frontendPolicies.logging.otlp.host`|string|Hostname or IP address|
 |`frontendPolicies.logging.otlp.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`frontendPolicies.logging.otlp.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`frontendPolicies.logging.otlp.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`frontendPolicies.logging.otlp.filter`|string|CEL expression that decides whether a request is exported over OTLP.|
 |`frontendPolicies.logging.otlp.fields`|object|OTLP-specific access log fields. If unset, the parent access log fields are used.|
 |`frontendPolicies.logging.otlp.fields.remove`|[]string|Access log field names to remove.|
 |`frontendPolicies.logging.otlp.fields.add`|object|Access log fields to add, computed from CEL expressions.|
 |`frontendPolicies.logging.otlp.protocol`|enum|OTLP protocol used to export logs.<br>Possible values: `grpc`, `http`.|
 |`frontendPolicies.logging.otlp.path`|string|OTLP HTTP path used to export logs.|
+|`frontendPolicies.logging.otlp.export`|object|Batching and queueing of exported logs.|
+|`frontendPolicies.logging.otlp.export.batch`|object|Limits on a single export request.|
+|`frontendPolicies.logging.otlp.export.batch.maxRecords`|integer|Maximum number of records in one export request. Defaults to 512.|
+|`frontendPolicies.logging.otlp.export.batch.maxBytes`|integer|Maximum encoded size of one export request, in bytes. A single larger record is sent alone.<br>Defaults to 4MiB.|
+|`frontendPolicies.logging.otlp.export.batch.interval`|string|Maximum time a record waits before a partial batch is sent. Defaults to 1s for logs and 5s<br>for traces.|
+|`frontendPolicies.logging.otlp.export.queue`|object|Limits on records waiting or being exported. Records over these limits are dropped.|
+|`frontendPolicies.logging.otlp.export.queue.maxRecords`|integer|Maximum number of records waiting or being exported. Defaults to 65536.|
+|`frontendPolicies.logging.otlp.export.queue.maxBytes`|integer|Maximum encoded size of records waiting or being exported, in bytes. Defaults to 64MiB.|
+|`frontendPolicies.logging.otlp.export.concurrency`|integer|Maximum number of export requests in flight. Defaults to 1.|
 |`frontendPolicies.logging.database`|object|Database-specific access log settings.|
 |`frontendPolicies.logging.database.llm`|enum|LLM detail stored in the database. `metadata` stores request metadata, usage, timing, and<br>cost without prompt or completion content in the dedicated payload table. `full`<br>additionally captures and stores prompt and completion content there. When omitted, legacy<br>behavior is preserved: content captured by CEL expressions is also stored in the payload.<br>Possible values: `metadata`, `full`.|
 |`frontendPolicies.logging.database.add`|object|Database-only fields to add, computed from CEL expressions.|
@@ -1717,7 +1750,7 @@
 |`frontendPolicies.tracing.service.port`|integer|Port on the target Service to route to.|
 |`frontendPolicies.tracing.host`|string|Hostname or IP address|
 |`frontendPolicies.tracing.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`frontendPolicies.tracing.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`frontendPolicies.tracing.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`frontendPolicies.tracing.attributes`|object|Span attributes to add, keyed by attribute name.|
 |`frontendPolicies.tracing.resources`|object|Resource attributes to add to the tracer provider (OTel `Resource`).<br>This can be used to set things like `service.name` dynamically.|
 |`frontendPolicies.tracing.remove`|[]string|Attribute keys to remove from the emitted span attributes.<br><br>This is applied before `attributes` are evaluated/added, so it can be used to drop<br>default attributes or avoid duplication.|
@@ -1727,6 +1760,15 @@
 |`frontendPolicies.tracing.filter`|string|Optional CEL filter with KEEP semantics. When set, only requests for which the expression<br>evaluates to `true` have their trace span(s) exported; all other spans are dropped. When<br>unset, no filtering is applied (all sampled spans are exported). Composes after sampling<br>(only sampled spans are evaluated). This matches `accessLog.filter` (keep-semantics):<br>`true` keeps. Missing/errored fields evaluate to `false`, so on eval error the span is<br>dropped (fail closed).|
 |`frontendPolicies.tracing.path`|string|OTLP HTTP path used to export traces.|
 |`frontendPolicies.tracing.protocol`|enum|OTLP protocol used to export traces. Defaults to HTTP.<br>Possible values: `grpc`, `http`.|
+|`frontendPolicies.tracing.export`|object|Batching and queueing of exported spans.|
+|`frontendPolicies.tracing.export.batch`|object|Limits on a single export request.|
+|`frontendPolicies.tracing.export.batch.maxRecords`|integer|Maximum number of records in one export request. Defaults to 512.|
+|`frontendPolicies.tracing.export.batch.maxBytes`|integer|Maximum encoded size of one export request, in bytes. A single larger record is sent alone.<br>Defaults to 4MiB.|
+|`frontendPolicies.tracing.export.batch.interval`|string|Maximum time a record waits before a partial batch is sent. Defaults to 1s for logs and 5s<br>for traces.|
+|`frontendPolicies.tracing.export.queue`|object|Limits on records waiting or being exported. Records over these limits are dropped.|
+|`frontendPolicies.tracing.export.queue.maxRecords`|integer|Maximum number of records waiting or being exported. Defaults to 65536.|
+|`frontendPolicies.tracing.export.queue.maxBytes`|integer|Maximum encoded size of records waiting or being exported, in bytes. Defaults to 64MiB.|
+|`frontendPolicies.tracing.export.concurrency`|integer|Maximum number of export requests in flight. Defaults to 1.|
 |`policies`|[]object|policies defines additional policies that can be attached to various other configurations.<br>This is an advanced feature; users should typically use the inline `policies` field under route/gateway.|
 |`policies[].name`|object|Policy name used when attaching this policy to a target.|
 |`policies[].name.name`|string|Name identifying this resource.|
@@ -1901,8 +1943,8 @@
 |`policies[].policy.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`policies[].policy.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`policies[].policy.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`policies[].policy.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`policies[].policy.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`policies[].policy.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`policies[].policy.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`policies[].policy.backendTunnel`|object|Tunnel settings used when connecting to the backend.|
 |`policies[].policy.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
 |`policies[].policy.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
@@ -1913,7 +1955,7 @@
 |`policies[].policy.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
 |`policies[].policy.backendTunnel.policies`|[`<BackendPolicies>`](#backendpolicies)|Policies to connect to the proxy backend|
 |`policies[].policy.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to the backend.|
-|`policies[].policy.localRateLimit`|object|Local rate limits for incoming requests.|
+|`policies[].policy.localRateLimit`|object|Local rate limits for incoming requests. Each gateway instance enforces its own limit. For a shared limit across instances, configure a remote rate limit service.|
 |`policies[].policy.localRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`policies[].policy.localRateLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
 |`policies[].policy.localRateLimit.conditional[].maxTokens`|integer|Maximum number of tokens that can accumulate in the local bucket.|
@@ -1926,6 +1968,13 @@
 |`policies[].policy.localRateLimit[].fillInterval`|string|How often the local bucket is refilled.|
 |`policies[].policy.localRateLimit[].type`|enum|Whether this limit counts requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
 |`policies[].policy.localRateLimit[].key`|string|CEL expression selecting the bucket, for example `jwt.sub` for a per-user limit or<br>`jwt.team` for a per-team limit. Each distinct value gets its own bucket with the limits<br>above. Requests without a key, or whose key cannot be evaluated, share one bucket. Buckets<br>are local to one proxy instance, which keeps a bounded number of them per rule and drops the<br>least used ones.|
+|`policies[].policy.concurrencyLimit`|object|Limits on in-flight requests, counted per key on this proxy instance.|
+|`policies[].policy.concurrencyLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`policies[].policy.concurrencyLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`policies[].policy.concurrencyLimit.conditional[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`policies[].policy.concurrencyLimit.conditional[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
+|`policies[].policy.concurrencyLimit[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`policies[].policy.concurrencyLimit[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
 |`policies[].policy.remoteRateLimit`|object|Remote rate limit checks for incoming requests.|
 |`policies[].policy.remoteRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`policies[].policy.remoteRateLimit.conditional[].service`|object|Service reference. Service must be defined in the top level services list.|
@@ -2027,7 +2076,7 @@
 |`policies[].policy.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`policies[].policy.apiKey.keys[].key`|string|API key value to accept.|
 |`policies[].policy.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`policies[].policy.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`policies[].policy.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`policies[].policy.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`policies[].policy.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`policies[].policy.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -2055,7 +2104,7 @@
 |`policies[].policy.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`policies[].policy.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`policies[].policy.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`policies[].policy.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`policies[].policy.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`policies[].policy.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`policies[].policy.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`policies[].policy.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -2083,7 +2132,7 @@
 |`policies[].policy.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`policies[].policy.extAuthz.host`|string|Hostname or IP address|
 |`policies[].policy.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`policies[].policy.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`policies[].policy.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`policies[].policy.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`policies[].policy.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`policies[].policy.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -2230,7 +2279,7 @@
 |`policies[].policy.retry`|object|Retry matching failed upstream requests.|
 |`policies[].policy.retry.attempts`|integer|Maximum number of retries after the original request. `0` disables retries.|
 |`policies[].policy.retry.backoff`|string|Delay between retry attempts.|
-|`policies[].policy.retry.codes`|[]integer|HTTP response status codes that should be retried.|
+|`policies[].policy.retry.codes`|[]integer|HTTP response status codes that should be retried. Defaults to none.|
 |`policies[].policy.retry.precondition`|string|CEL expression evaluated against the request before any attempt; when `false`,<br>retries are disabled (only the initial attempt is made), e.g. `request.method == "GET"`.<br>Retrying requires buffering the request body in memory for replay, so this lets us skip<br>that cost when the request is known to be non-retriable (e.g. streaming or websockets).|
 |`policies[].policy.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
 |`policies[].policy.delay`|object|Inject artificial latency before forwarding requests.|
@@ -2278,6 +2327,9 @@
 |`backends[].mcp.targets[].name`|string|Name identifying this MCP target, used to prefix tool and resource names when multiplexing.|
 |`backends[].mcp.targets[].condition`|string||
 |`backends[].mcp.targets[].policies`|[`<BackendPolicies>`](#backendpolicies)|Transport policies for connecting to this target's backend. Not supported<br>on stdio targets. MCP policies (mcpAuthorization, mcpGuardrails) apply to<br>the full target set and belong on the route or `mcp.policies`.|
+|`backends[].mcp.targets[].listCache`|object|Caching for list responses that the server does not mark as cacheable for everyone.|
+|`backends[].mcp.targets[].listCache.ttl`|string|How long to cache a response. Capped by the server's `ttlMs` when it is positive.|
+|`backends[].mcp.targets[].listCache.key`|string|CEL expression identifying who may share a cached response. Requests that evaluate to the<br>same string share entries; responses are not cached for requests where it does not<br>evaluate to a string. Use verified identity such as `jwt.sub`: a client-controlled value<br>such as a request header lets any client read another user's cached list. To share entries<br>across all requests, use a constant string such as `"'all'"`.|
 |`backends[].mcp.statefulMode`|enum|Whether to keep a persistent session across requests (Stateful) or create one per request (Stateless).<br>Possible values: `stateless`, `stateful`.|
 |`backends[].mcp.prefixMode`|enum|How to namespace tool names when multiplexing: `always` prefix with the target name, or only prefix when needed (`conditional`).<br>Possible values: `conditional`, `always`, `never`.|
 |`backends[].mcp.failureMode`|enum|Behavior when one or more MCP targets fail to initialize or fail during fanout.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
@@ -2326,7 +2378,7 @@
 |`backends[].ai.provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`backends[].ai.provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`backends[].ai.provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`backends[].ai.provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`backends[].ai.provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`backends[].ai.provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`backends[].ai.hostOverride`|string|Override the upstream host for this provider.|
 |`backends[].ai.pathOverride`|string|Override the upstream path for this provider.|
@@ -2361,8 +2413,8 @@
 |`backends[].ai.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`backends[].ai.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`backends[].ai.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`backends[].ai.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`backends[].ai.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`backends[].ai.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`backends[].ai.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`backends[].ai.policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`backends[].ai.policies.http`|object|HTTP protocol settings for this backend.|
 |`backends[].ai.policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -2411,7 +2463,7 @@
 |`backends[].ai.policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`backends[].ai.policies.extAuthz.host`|string|Hostname or IP address|
 |`backends[].ai.policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`backends[].ai.policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`backends[].ai.policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`backends[].ai.policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`backends[].ai.policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`backends[].ai.policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -2434,7 +2486,7 @@
 |`backends[].ai.policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`backends[].ai.policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`backends[].ai.policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`backends[].ai.policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`backends[].ai.policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`backends[].ai.policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`backends[].ai.policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`backends[].ai.policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -2536,7 +2588,7 @@
 |`backends[].ai.groups[].providers[].provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`backends[].ai.groups[].providers[].provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`backends[].ai.groups[].providers[].provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`backends[].ai.groups[].providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`backends[].ai.groups[].providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`backends[].ai.groups[].providers[].provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`backends[].ai.groups[].providers[].hostOverride`|string|Override the upstream host for this provider.|
 |`backends[].ai.groups[].providers[].pathOverride`|string|Override the upstream path for this provider.|
@@ -2571,8 +2623,8 @@
 |`backends[].ai.groups[].providers[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`backends[].ai.groups[].providers[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`backends[].ai.groups[].providers[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`backends[].ai.groups[].providers[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`backends[].ai.groups[].providers[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`backends[].ai.groups[].providers[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`backends[].ai.groups[].providers[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`backends[].ai.groups[].providers[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`backends[].ai.groups[].providers[].policies.http`|object|HTTP protocol settings for this backend.|
 |`backends[].ai.groups[].providers[].policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -2621,7 +2673,7 @@
 |`backends[].ai.groups[].providers[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`backends[].ai.groups[].providers[].policies.extAuthz.host`|string|Hostname or IP address|
 |`backends[].ai.groups[].providers[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`backends[].ai.groups[].providers[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`backends[].ai.groups[].providers[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`backends[].ai.groups[].providers[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`backends[].ai.groups[].providers[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`backends[].ai.groups[].providers[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -2644,7 +2696,7 @@
 |`backends[].ai.groups[].providers[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`backends[].ai.groups[].providers[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`backends[].ai.groups[].providers[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`backends[].ai.groups[].providers[].policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`backends[].ai.groups[].providers[].policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`backends[].ai.groups[].providers[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`backends[].ai.groups[].providers[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`backends[].ai.groups[].providers[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -2741,8 +2793,8 @@
 |`backends[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`backends[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`backends[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`backends[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`backends[].policies.http`|object|HTTP protocol settings for this backend.|
 |`backends[].policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -2791,7 +2843,7 @@
 |`backends[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`backends[].policies.extAuthz.host`|string|Hostname or IP address|
 |`backends[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`backends[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`backends[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`backends[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`backends[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`backends[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -2814,7 +2866,7 @@
 |`backends[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`backends[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`backends[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`backends[].policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`backends[].policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`backends[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`backends[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`backends[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -3044,8 +3096,8 @@
 |`routeGroups[].routes[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`routeGroups[].routes[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`routeGroups[].routes[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`routeGroups[].routes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`routeGroups[].routes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`routeGroups[].routes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`routeGroups[].routes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`routeGroups[].routes[].policies.backendTunnel`|object|Tunnel settings used when connecting to the backend.|
 |`routeGroups[].routes[].policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
 |`routeGroups[].routes[].policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
@@ -3056,7 +3108,7 @@
 |`routeGroups[].routes[].policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
 |`routeGroups[].routes[].policies.backendTunnel.policies`|[`<BackendPolicies>`](#backendpolicies)|Policies to connect to the proxy backend|
 |`routeGroups[].routes[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to the backend.|
-|`routeGroups[].routes[].policies.localRateLimit`|object|Local rate limits for incoming requests.|
+|`routeGroups[].routes[].policies.localRateLimit`|object|Local rate limits for incoming requests. Each gateway instance enforces its own limit. For a shared limit across instances, configure a remote rate limit service.|
 |`routeGroups[].routes[].policies.localRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`routeGroups[].routes[].policies.localRateLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
 |`routeGroups[].routes[].policies.localRateLimit.conditional[].maxTokens`|integer|Maximum number of tokens that can accumulate in the local bucket.|
@@ -3069,6 +3121,13 @@
 |`routeGroups[].routes[].policies.localRateLimit[].fillInterval`|string|How often the local bucket is refilled.|
 |`routeGroups[].routes[].policies.localRateLimit[].type`|enum|Whether this limit counts requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
 |`routeGroups[].routes[].policies.localRateLimit[].key`|string|CEL expression selecting the bucket, for example `jwt.sub` for a per-user limit or<br>`jwt.team` for a per-team limit. Each distinct value gets its own bucket with the limits<br>above. Requests without a key, or whose key cannot be evaluated, share one bucket. Buckets<br>are local to one proxy instance, which keeps a bounded number of them per rule and drops the<br>least used ones.|
+|`routeGroups[].routes[].policies.concurrencyLimit`|object|Limits on in-flight requests, counted per key on this proxy instance.|
+|`routeGroups[].routes[].policies.concurrencyLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`routeGroups[].routes[].policies.concurrencyLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`routeGroups[].routes[].policies.concurrencyLimit.conditional[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`routeGroups[].routes[].policies.concurrencyLimit.conditional[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
+|`routeGroups[].routes[].policies.concurrencyLimit[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`routeGroups[].routes[].policies.concurrencyLimit[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
 |`routeGroups[].routes[].policies.remoteRateLimit`|object|Remote rate limit checks for incoming requests.|
 |`routeGroups[].routes[].policies.remoteRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`routeGroups[].routes[].policies.remoteRateLimit.conditional[].service`|object|Service reference. Service must be defined in the top level services list.|
@@ -3170,7 +3229,7 @@
 |`routeGroups[].routes[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`routeGroups[].routes[].policies.apiKey.keys[].key`|string|API key value to accept.|
 |`routeGroups[].routes[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`routeGroups[].routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`routeGroups[].routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`routeGroups[].routes[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`routeGroups[].routes[].policies.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`routeGroups[].routes[].policies.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -3198,7 +3257,7 @@
 |`routeGroups[].routes[].policies.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`routeGroups[].routes[].policies.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`routeGroups[].routes[].policies.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`routeGroups[].routes[].policies.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routeGroups[].routes[].policies.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routeGroups[].routes[].policies.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routeGroups[].routes[].policies.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routeGroups[].routes[].policies.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -3226,7 +3285,7 @@
 |`routeGroups[].routes[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`routeGroups[].routes[].policies.extAuthz.host`|string|Hostname or IP address|
 |`routeGroups[].routes[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`routeGroups[].routes[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routeGroups[].routes[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routeGroups[].routes[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routeGroups[].routes[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routeGroups[].routes[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -3373,7 +3432,7 @@
 |`routeGroups[].routes[].policies.retry`|object|Retry matching failed upstream requests.|
 |`routeGroups[].routes[].policies.retry.attempts`|integer|Maximum number of retries after the original request. `0` disables retries.|
 |`routeGroups[].routes[].policies.retry.backoff`|string|Delay between retry attempts.|
-|`routeGroups[].routes[].policies.retry.codes`|[]integer|HTTP response status codes that should be retried.|
+|`routeGroups[].routes[].policies.retry.codes`|[]integer|HTTP response status codes that should be retried. Defaults to none.|
 |`routeGroups[].routes[].policies.retry.precondition`|string|CEL expression evaluated against the request before any attempt; when `false`,<br>retries are disabled (only the initial attempt is made), e.g. `request.method == "GET"`.<br>Retrying requires buffering the request body in memory for replay, so this lets us skip<br>that cost when the request is known to be non-retriable (e.g. streaming or websockets).|
 |`routeGroups[].routes[].policies.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
 |`routeGroups[].routes[].policies.delay`|object|Inject artificial latency before forwarding requests.|
@@ -3421,6 +3480,9 @@
 |`routeGroups[].routes[].backends[].mcp.targets[].name`|string|Name identifying this MCP target, used to prefix tool and resource names when multiplexing.|
 |`routeGroups[].routes[].backends[].mcp.targets[].condition`|string||
 |`routeGroups[].routes[].backends[].mcp.targets[].policies`|[`<BackendPolicies>`](#backendpolicies)|Transport policies for connecting to this target's backend. Not supported<br>on stdio targets. MCP policies (mcpAuthorization, mcpGuardrails) apply to<br>the full target set and belong on the route or `mcp.policies`.|
+|`routeGroups[].routes[].backends[].mcp.targets[].listCache`|object|Caching for list responses that the server does not mark as cacheable for everyone.|
+|`routeGroups[].routes[].backends[].mcp.targets[].listCache.ttl`|string|How long to cache a response. Capped by the server's `ttlMs` when it is positive.|
+|`routeGroups[].routes[].backends[].mcp.targets[].listCache.key`|string|CEL expression identifying who may share a cached response. Requests that evaluate to the<br>same string share entries; responses are not cached for requests where it does not<br>evaluate to a string. Use verified identity such as `jwt.sub`: a client-controlled value<br>such as a request header lets any client read another user's cached list. To share entries<br>across all requests, use a constant string such as `"'all'"`.|
 |`routeGroups[].routes[].backends[].mcp.statefulMode`|enum|Whether to keep a persistent session across requests (Stateful) or create one per request (Stateless).<br>Possible values: `stateless`, `stateful`.|
 |`routeGroups[].routes[].backends[].mcp.prefixMode`|enum|How to namespace tool names when multiplexing: `always` prefix with the target name, or only prefix when needed (`conditional`).<br>Possible values: `conditional`, `always`, `never`.|
 |`routeGroups[].routes[].backends[].mcp.failureMode`|enum|Behavior when one or more MCP targets fail to initialize or fail during fanout.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
@@ -3469,7 +3531,7 @@
 |`routeGroups[].routes[].backends[].ai.provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`routeGroups[].routes[].backends[].ai.provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`routeGroups[].routes[].backends[].ai.provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`routeGroups[].routes[].backends[].ai.provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`routeGroups[].routes[].backends[].ai.provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`routeGroups[].routes[].backends[].ai.provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`routeGroups[].routes[].backends[].ai.hostOverride`|string|Override the upstream host for this provider.|
 |`routeGroups[].routes[].backends[].ai.pathOverride`|string|Override the upstream path for this provider.|
@@ -3504,8 +3566,8 @@
 |`routeGroups[].routes[].backends[].ai.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`routeGroups[].routes[].backends[].ai.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`routeGroups[].routes[].backends[].ai.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`routeGroups[].routes[].backends[].ai.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`routeGroups[].routes[].backends[].ai.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`routeGroups[].routes[].backends[].ai.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`routeGroups[].routes[].backends[].ai.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`routeGroups[].routes[].backends[].ai.policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`routeGroups[].routes[].backends[].ai.policies.http`|object|HTTP protocol settings for this backend.|
 |`routeGroups[].routes[].backends[].ai.policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -3554,7 +3616,7 @@
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.host`|string|Hostname or IP address|
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`routeGroups[].routes[].backends[].ai.policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routeGroups[].routes[].backends[].ai.policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -3577,7 +3639,7 @@
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`routeGroups[].routes[].backends[].ai.policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`routeGroups[].routes[].backends[].ai.policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`routeGroups[].routes[].backends[].ai.policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`routeGroups[].routes[].backends[].ai.policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`routeGroups[].routes[].backends[].ai.policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`routeGroups[].routes[].backends[].ai.policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -3679,7 +3741,7 @@
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`routeGroups[].routes[].backends[].ai.groups[].providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`routeGroups[].routes[].backends[].ai.groups[].providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].hostOverride`|string|Override the upstream host for this provider.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].pathOverride`|string|Override the upstream path for this provider.|
@@ -3714,8 +3776,8 @@
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.http`|object|HTTP protocol settings for this backend.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -3764,7 +3826,7 @@
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.host`|string|Hostname or IP address|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -3787,7 +3849,7 @@
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`routeGroups[].routes[].backends[].ai.groups[].providers[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -3886,8 +3948,8 @@
 |`routeGroups[].routes[].backends[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`routeGroups[].routes[].backends[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`routeGroups[].routes[].backends[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`routeGroups[].routes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`routeGroups[].routes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`routeGroups[].routes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`routeGroups[].routes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`routeGroups[].routes[].backends[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`routeGroups[].routes[].backends[].policies.http`|object|HTTP protocol settings for this backend.|
 |`routeGroups[].routes[].backends[].policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -3936,7 +3998,7 @@
 |`routeGroups[].routes[].backends[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`routeGroups[].routes[].backends[].policies.extAuthz.host`|string|Hostname or IP address|
 |`routeGroups[].routes[].backends[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`routeGroups[].routes[].backends[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routeGroups[].routes[].backends[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routeGroups[].routes[].backends[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routeGroups[].routes[].backends[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routeGroups[].routes[].backends[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -3959,7 +4021,7 @@
 |`routeGroups[].routes[].backends[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`routeGroups[].routes[].backends[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`routeGroups[].routes[].backends[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`routeGroups[].routes[].backends[].policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`routeGroups[].routes[].backends[].policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`routeGroups[].routes[].backends[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`routeGroups[].routes[].backends[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`routeGroups[].routes[].backends[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -4036,6 +4098,7 @@
 |`gateways.*.listeners[].tls.key`|string|Path to the TLS private key file.|
 |`gateways.*.listeners[].tls.root`|string|Path to a root CA certificate file used to validate client certificates (mTLS).<br>Omit for one-way server TLS. Not used when `spiffe` is set.|
 |`gateways.*.listeners[].tls.spiffe`|object|Source the serving identity from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`.|
+|`gateways.*.listeners[].tls.spiffe.additionalTrustDomains`|[]string|Federated trust domains (beyond the gateway's own) whose inbound client SVIDs are accepted;<br>the local trust domain is always implicit.|
 |`gateways.*.listeners[].tls.cipherSuites`|[]string|Optional cipher suite allowlist (order is preserved).|
 |`gateways.*.listeners[].tls.minTLSVersion`|enum|Minimum supported TLS version (only TLS 1.2 and 1.3 are supported).<br>Possible values: `TLS_V1_0`, `TLS_V1_1`, `TLS_V1_2`, `TLS_V1_3`.|
 |`gateways.*.listeners[].tls.minTlsVersion`|enum|Minimum supported TLS version (only TLS 1.2 and 1.3 are supported).<br>Possible values: `TLS_V1_0`, `TLS_V1_1`, `TLS_V1_2`, `TLS_V1_3`.|
@@ -4105,7 +4168,7 @@
 |`gateways.*.listeners[].extAuthz.conditional[].host`|string|Hostname or IP address|
 |`gateways.*.listeners[].extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`gateways.*.listeners[].extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`gateways.*.listeners[].extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`gateways.*.listeners[].extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`gateways.*.listeners[].extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`gateways.*.listeners[].extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`gateways.*.listeners[].extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -4133,7 +4196,7 @@
 |`gateways.*.listeners[].extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`gateways.*.listeners[].extAuthz.host`|string|Hostname or IP address|
 |`gateways.*.listeners[].extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`gateways.*.listeners[].extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`gateways.*.listeners[].extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`gateways.*.listeners[].extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`gateways.*.listeners[].extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`gateways.*.listeners[].extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -4251,7 +4314,7 @@
 |`gateways.*.listeners[].apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`gateways.*.listeners[].apiKey.keys[].key`|string|API key value to accept.|
 |`gateways.*.listeners[].apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`gateways.*.listeners[].apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`gateways.*.listeners[].apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`gateways.*.listeners[].apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`gateways.*.listeners[].apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`gateways.*.listeners[].apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -4277,6 +4340,7 @@
 |`gateways.*.tls.key`|string|Path to the TLS private key file.|
 |`gateways.*.tls.root`|string|Path to a root CA certificate file used to validate client certificates (mTLS).<br>Omit for one-way server TLS. Not used when `spiffe` is set.|
 |`gateways.*.tls.spiffe`|object|Source the serving identity from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`.|
+|`gateways.*.tls.spiffe.additionalTrustDomains`|[]string|Federated trust domains (beyond the gateway's own) whose inbound client SVIDs are accepted;<br>the local trust domain is always implicit.|
 |`gateways.*.tls.cipherSuites`|[]string|Optional cipher suite allowlist (order is preserved).|
 |`gateways.*.tls.minTLSVersion`|enum|Minimum supported TLS version (only TLS 1.2 and 1.3 are supported).<br>Possible values: `TLS_V1_0`, `TLS_V1_1`, `TLS_V1_2`, `TLS_V1_3`.|
 |`gateways.*.tls.minTlsVersion`|enum|Minimum supported TLS version (only TLS 1.2 and 1.3 are supported).<br>Possible values: `TLS_V1_0`, `TLS_V1_1`, `TLS_V1_2`, `TLS_V1_3`.|
@@ -4346,7 +4410,7 @@
 |`gateways.*.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`gateways.*.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`gateways.*.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`gateways.*.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`gateways.*.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`gateways.*.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`gateways.*.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`gateways.*.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -4374,7 +4438,7 @@
 |`gateways.*.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`gateways.*.extAuthz.host`|string|Hostname or IP address|
 |`gateways.*.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`gateways.*.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`gateways.*.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`gateways.*.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`gateways.*.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`gateways.*.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -4492,7 +4556,7 @@
 |`gateways.*.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`gateways.*.apiKey.keys[].key`|string|API key value to accept.|
 |`gateways.*.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`gateways.*.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`gateways.*.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`gateways.*.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`gateways.*.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`gateways.*.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -4678,8 +4742,8 @@
 |`routes[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`routes[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`routes[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`routes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`routes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`routes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`routes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`routes[].policies.backendTunnel`|object|Tunnel settings used when connecting to the backend.|
 |`routes[].policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
 |`routes[].policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
@@ -4690,7 +4754,7 @@
 |`routes[].policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
 |`routes[].policies.backendTunnel.policies`|[`<BackendPolicies>`](#backendpolicies)|Policies to connect to the proxy backend|
 |`routes[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to the backend.|
-|`routes[].policies.localRateLimit`|object|Local rate limits for incoming requests.|
+|`routes[].policies.localRateLimit`|object|Local rate limits for incoming requests. Each gateway instance enforces its own limit. For a shared limit across instances, configure a remote rate limit service.|
 |`routes[].policies.localRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`routes[].policies.localRateLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
 |`routes[].policies.localRateLimit.conditional[].maxTokens`|integer|Maximum number of tokens that can accumulate in the local bucket.|
@@ -4703,6 +4767,13 @@
 |`routes[].policies.localRateLimit[].fillInterval`|string|How often the local bucket is refilled.|
 |`routes[].policies.localRateLimit[].type`|enum|Whether this limit counts requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
 |`routes[].policies.localRateLimit[].key`|string|CEL expression selecting the bucket, for example `jwt.sub` for a per-user limit or<br>`jwt.team` for a per-team limit. Each distinct value gets its own bucket with the limits<br>above. Requests without a key, or whose key cannot be evaluated, share one bucket. Buckets<br>are local to one proxy instance, which keeps a bounded number of them per rule and drops the<br>least used ones.|
+|`routes[].policies.concurrencyLimit`|object|Limits on in-flight requests, counted per key on this proxy instance.|
+|`routes[].policies.concurrencyLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`routes[].policies.concurrencyLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`routes[].policies.concurrencyLimit.conditional[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`routes[].policies.concurrencyLimit.conditional[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
+|`routes[].policies.concurrencyLimit[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`routes[].policies.concurrencyLimit[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
 |`routes[].policies.remoteRateLimit`|object|Remote rate limit checks for incoming requests.|
 |`routes[].policies.remoteRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`routes[].policies.remoteRateLimit.conditional[].service`|object|Service reference. Service must be defined in the top level services list.|
@@ -4804,7 +4875,7 @@
 |`routes[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`routes[].policies.apiKey.keys[].key`|string|API key value to accept.|
 |`routes[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`routes[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`routes[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`routes[].policies.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`routes[].policies.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -4832,7 +4903,7 @@
 |`routes[].policies.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`routes[].policies.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`routes[].policies.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`routes[].policies.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routes[].policies.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routes[].policies.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routes[].policies.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routes[].policies.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -4860,7 +4931,7 @@
 |`routes[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`routes[].policies.extAuthz.host`|string|Hostname or IP address|
 |`routes[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`routes[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routes[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routes[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routes[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routes[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -5007,7 +5078,7 @@
 |`routes[].policies.retry`|object|Retry matching failed upstream requests.|
 |`routes[].policies.retry.attempts`|integer|Maximum number of retries after the original request. `0` disables retries.|
 |`routes[].policies.retry.backoff`|string|Delay between retry attempts.|
-|`routes[].policies.retry.codes`|[]integer|HTTP response status codes that should be retried.|
+|`routes[].policies.retry.codes`|[]integer|HTTP response status codes that should be retried. Defaults to none.|
 |`routes[].policies.retry.precondition`|string|CEL expression evaluated against the request before any attempt; when `false`,<br>retries are disabled (only the initial attempt is made), e.g. `request.method == "GET"`.<br>Retrying requires buffering the request body in memory for replay, so this lets us skip<br>that cost when the request is known to be non-retriable (e.g. streaming or websockets).|
 |`routes[].policies.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
 |`routes[].policies.delay`|object|Inject artificial latency before forwarding requests.|
@@ -5055,6 +5126,9 @@
 |`routes[].backends[].mcp.targets[].name`|string|Name identifying this MCP target, used to prefix tool and resource names when multiplexing.|
 |`routes[].backends[].mcp.targets[].condition`|string||
 |`routes[].backends[].mcp.targets[].policies`|[`<BackendPolicies>`](#backendpolicies)|Transport policies for connecting to this target's backend. Not supported<br>on stdio targets. MCP policies (mcpAuthorization, mcpGuardrails) apply to<br>the full target set and belong on the route or `mcp.policies`.|
+|`routes[].backends[].mcp.targets[].listCache`|object|Caching for list responses that the server does not mark as cacheable for everyone.|
+|`routes[].backends[].mcp.targets[].listCache.ttl`|string|How long to cache a response. Capped by the server's `ttlMs` when it is positive.|
+|`routes[].backends[].mcp.targets[].listCache.key`|string|CEL expression identifying who may share a cached response. Requests that evaluate to the<br>same string share entries; responses are not cached for requests where it does not<br>evaluate to a string. Use verified identity such as `jwt.sub`: a client-controlled value<br>such as a request header lets any client read another user's cached list. To share entries<br>across all requests, use a constant string such as `"'all'"`.|
 |`routes[].backends[].mcp.statefulMode`|enum|Whether to keep a persistent session across requests (Stateful) or create one per request (Stateless).<br>Possible values: `stateless`, `stateful`.|
 |`routes[].backends[].mcp.prefixMode`|enum|How to namespace tool names when multiplexing: `always` prefix with the target name, or only prefix when needed (`conditional`).<br>Possible values: `conditional`, `always`, `never`.|
 |`routes[].backends[].mcp.failureMode`|enum|Behavior when one or more MCP targets fail to initialize or fail during fanout.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
@@ -5103,7 +5177,7 @@
 |`routes[].backends[].ai.provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`routes[].backends[].ai.provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`routes[].backends[].ai.provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`routes[].backends[].ai.provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`routes[].backends[].ai.provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`routes[].backends[].ai.provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`routes[].backends[].ai.hostOverride`|string|Override the upstream host for this provider.|
 |`routes[].backends[].ai.pathOverride`|string|Override the upstream path for this provider.|
@@ -5138,8 +5212,8 @@
 |`routes[].backends[].ai.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`routes[].backends[].ai.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`routes[].backends[].ai.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`routes[].backends[].ai.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`routes[].backends[].ai.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`routes[].backends[].ai.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`routes[].backends[].ai.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`routes[].backends[].ai.policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`routes[].backends[].ai.policies.http`|object|HTTP protocol settings for this backend.|
 |`routes[].backends[].ai.policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -5188,7 +5262,7 @@
 |`routes[].backends[].ai.policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`routes[].backends[].ai.policies.extAuthz.host`|string|Hostname or IP address|
 |`routes[].backends[].ai.policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`routes[].backends[].ai.policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routes[].backends[].ai.policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routes[].backends[].ai.policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routes[].backends[].ai.policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routes[].backends[].ai.policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -5211,7 +5285,7 @@
 |`routes[].backends[].ai.policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`routes[].backends[].ai.policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`routes[].backends[].ai.policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`routes[].backends[].ai.policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`routes[].backends[].ai.policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`routes[].backends[].ai.policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`routes[].backends[].ai.policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`routes[].backends[].ai.policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -5313,7 +5387,7 @@
 |`routes[].backends[].ai.groups[].providers[].provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`routes[].backends[].ai.groups[].providers[].provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`routes[].backends[].ai.groups[].providers[].provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`routes[].backends[].ai.groups[].providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`routes[].backends[].ai.groups[].providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`routes[].backends[].ai.groups[].providers[].provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`routes[].backends[].ai.groups[].providers[].hostOverride`|string|Override the upstream host for this provider.|
 |`routes[].backends[].ai.groups[].providers[].pathOverride`|string|Override the upstream path for this provider.|
@@ -5348,8 +5422,8 @@
 |`routes[].backends[].ai.groups[].providers[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`routes[].backends[].ai.groups[].providers[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`routes[].backends[].ai.groups[].providers[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`routes[].backends[].ai.groups[].providers[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`routes[].backends[].ai.groups[].providers[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`routes[].backends[].ai.groups[].providers[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`routes[].backends[].ai.groups[].providers[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`routes[].backends[].ai.groups[].providers[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`routes[].backends[].ai.groups[].providers[].policies.http`|object|HTTP protocol settings for this backend.|
 |`routes[].backends[].ai.groups[].providers[].policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -5398,7 +5472,7 @@
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.host`|string|Hostname or IP address|
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`routes[].backends[].ai.groups[].providers[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routes[].backends[].ai.groups[].providers[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -5421,7 +5495,7 @@
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`routes[].backends[].ai.groups[].providers[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`routes[].backends[].ai.groups[].providers[].policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`routes[].backends[].ai.groups[].providers[].policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`routes[].backends[].ai.groups[].providers[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`routes[].backends[].ai.groups[].providers[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`routes[].backends[].ai.groups[].providers[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -5520,8 +5594,8 @@
 |`routes[].backends[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`routes[].backends[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`routes[].backends[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`routes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`routes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`routes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`routes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`routes[].backends[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`routes[].backends[].policies.http`|object|HTTP protocol settings for this backend.|
 |`routes[].backends[].policies.http.version`|string|HTTP version to use when connecting to the backend.|
@@ -5570,7 +5644,7 @@
 |`routes[].backends[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`routes[].backends[].policies.extAuthz.host`|string|Hostname or IP address|
 |`routes[].backends[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`routes[].backends[].policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`routes[].backends[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`routes[].backends[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`routes[].backends[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`routes[].backends[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -5593,7 +5667,7 @@
 |`routes[].backends[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
 |`routes[].backends[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
 |`routes[].backends[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
-|`routes[].backends[].policies.authorization`|object|Authorize incoming requests after this backend is selected.|
+|`routes[].backends[].policies.authorization`|object|Authorize incoming requests after this backend is selected.<br>Runs before backend authentication and before backend request modifications,<br>such as URL rewrites, header modifiers, and transformations.|
 |`routes[].backends[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
 |`routes[].backends[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
 |`routes[].backends[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
@@ -5672,8 +5746,8 @@
 |`tcpRoutes[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`tcpRoutes[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`tcpRoutes[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`tcpRoutes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`tcpRoutes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`tcpRoutes[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`tcpRoutes[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`tcpRoutes[].backends`|[]object|Weighted backends this TCP route forwards traffic to.|
 |`tcpRoutes[].backends[].service`|object|Service reference. Service must be defined in the top level services list.|
 |`tcpRoutes[].backends[].service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
@@ -5693,8 +5767,8 @@
 |`tcpRoutes[].backends[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`tcpRoutes[].backends[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`tcpRoutes[].backends[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`tcpRoutes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`tcpRoutes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`tcpRoutes[].backends[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`tcpRoutes[].backends[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`tcpRoutes[].backends[].policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
 |`tcpRoutes[].backends[].policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
 |`tcpRoutes[].backends[].policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
@@ -5715,6 +5789,7 @@
 |`llm.tls.key`|string|Path to the TLS private key file.|
 |`llm.tls.root`|string|Path to a root CA certificate file used to validate client certificates (mTLS).<br>Omit for one-way server TLS. Not used when `spiffe` is set.|
 |`llm.tls.spiffe`|object|Source the serving identity from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`.|
+|`llm.tls.spiffe.additionalTrustDomains`|[]string|Federated trust domains (beyond the gateway's own) whose inbound client SVIDs are accepted;<br>the local trust domain is always implicit.|
 |`llm.tls.cipherSuites`|[]string|Optional cipher suite allowlist (order is preserved).|
 |`llm.tls.minTLSVersion`|enum|Minimum supported TLS version (only TLS 1.2 and 1.3 are supported).<br>Possible values: `TLS_V1_0`, `TLS_V1_1`, `TLS_V1_2`, `TLS_V1_3`.|
 |`llm.tls.minTlsVersion`|enum|Minimum supported TLS version (only TLS 1.2 and 1.3 are supported).<br>Possible values: `TLS_V1_0`, `TLS_V1_1`, `TLS_V1_2`, `TLS_V1_3`.|
@@ -5746,7 +5821,7 @@
 |`llm.providers[].provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`llm.providers[].provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`llm.providers[].provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`llm.providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`llm.providers[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`llm.providers[].provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`llm.providers[].defaults`|object|defaults defines provider-level policy defaults. Model-level policy fields override these.|
 |`llm.providers[].defaults.defaults`|object|Request payload fields to set when not already present in the request.|
@@ -5778,8 +5853,8 @@
 |`llm.providers[].defaults.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`llm.providers[].defaults.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`llm.providers[].defaults.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`llm.providers[].defaults.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`llm.providers[].defaults.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`llm.providers[].defaults.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`llm.providers[].defaults.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`llm.providers[].defaults.tls`|object|TLS configuration for connecting to the LLM provider.|
 |`llm.providers[].defaults.tls.cert`|string|Client certificate file to present to the backend.|
 |`llm.providers[].defaults.tls.key`|string|Private key file for the client certificate.|
@@ -5789,8 +5864,8 @@
 |`llm.providers[].defaults.tls.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`llm.providers[].defaults.tls.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`llm.providers[].defaults.tls.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`llm.providers[].defaults.tls.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`llm.providers[].defaults.tls.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`llm.providers[].defaults.tls.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`llm.providers[].defaults.tls.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`llm.providers[].defaults.auth`|[`<BackendAuth>`](#backendauth)|Authentication configuration for connecting to the LLM provider.|
 |`llm.providers[].defaults.health`|object|Outlier detection and health checking for this provider backend.|
 |`llm.providers[].defaults.health.unhealthyExpression`|string|CEL expression where `true` marks the backend response as unhealthy.<br>When unset, any 5xx response or connection failure is treated as unhealthy.|
@@ -5842,7 +5917,7 @@
 |`llm.models[].provider.custom.model`|string|Model ID to send to the provider, overriding the model in the client request.|
 |`llm.models[].provider.custom.providerOverride`|string|Provider identity for cost-catalog lookup and telemetry. Built-in named providers<br>(cohere, mistral, ...) set this so their cost resolves under the right catalog key;<br>a bare custom provider may set it to match a catalog entry. Falls back to "custom".|
 |`llm.models[].provider.custom.formats`|[]object|Supported API payload formats and optional path overrides for this provider.|
-|`llm.models[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`.|
+|`llm.models[].provider.custom.formats[].type`|enum|Upstream API shape this custom provider says it accepts.<br>Possible values: `completions`, `messages`, `responses`, `embeddings`, `anthropicTokenCount`, `generateContent`, `geminiCountTokens`, `realtime`, `rerank`, `decisions`, `systemOne`, `transcription`, `speech`, `audioTranslation`, `imageGeneration`, `imageEdit`, `imageVariation`, `ocr`.|
 |`llm.models[].provider.custom.formats[].path`|string|Optional path override for this specific upstream format.|
 |`llm.models[].passthrough`|enum|passthrough controls how requests are handled.<br>By default, requests will be parsed and translated as needed.<br>With passthrough, they will be unmodified and optionally inspected (with `detect`).<br>In this mode, requests must be sent in the native format of the provider.<br>Possible values: `detect`, `opaque`.|
 |`llm.models[].authorization`|object|authorization configures HTTP authorization rules for requests to this model.|
@@ -5880,8 +5955,8 @@
 |`llm.models[].backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`llm.models[].backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`llm.models[].backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`llm.models[].backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`llm.models[].backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`llm.models[].backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`llm.models[].backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`llm.models[].tls`|object|tls configures TLS when connecting to the LLM provider.|
 |`llm.models[].tls.cert`|string|Client certificate file to present to the backend.|
 |`llm.models[].tls.key`|string|Private key file for the client certificate.|
@@ -5891,8 +5966,8 @@
 |`llm.models[].tls.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`llm.models[].tls.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`llm.models[].tls.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`llm.models[].tls.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`llm.models[].tls.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`llm.models[].tls.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`llm.models[].tls.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`llm.models[].auth`|[`<BackendAuth>`](#backendauth)|auth configures authentication when connecting to the LLM provider.|
 |`llm.models[].health`|object|health configures outlier detection for this model backend.|
 |`llm.models[].health.unhealthyExpression`|string|CEL expression where `true` marks the backend response as unhealthy.<br>When unset, any 5xx response or connection failure is treated as unhealthy.|
@@ -6018,7 +6093,7 @@
 |`llm.policies.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`llm.policies.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`llm.policies.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`llm.policies.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`llm.policies.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`llm.policies.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`llm.policies.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`llm.policies.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -6046,7 +6121,7 @@
 |`llm.policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`llm.policies.extAuthz.host`|string|Hostname or IP address|
 |`llm.policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`llm.policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`llm.policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`llm.policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`llm.policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`llm.policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -6164,7 +6239,7 @@
 |`llm.policies.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`llm.policies.apiKey.keys[].key`|string|API key value to accept.|
 |`llm.policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`llm.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`llm.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`llm.policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`llm.policies.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`llm.policies.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -6185,12 +6260,15 @@
 |`llm.policies.apiKey.location.cookie.name`|string|Cookie name containing the credential.|
 |`llm.policies.apiKey.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
 |`llm.policies.guardrails`|[`<Guardrails>`](#guardrails)|Guardrails to apply to every configured model.|
-|`llm.policies.localRateLimit`|[]object|Local rate limits for incoming requests.|
+|`llm.policies.localRateLimit`|[]object|Local rate limits for incoming requests. Each gateway instance enforces its own limit. For a shared limit across instances, configure a remote rate limit service.|
 |`llm.policies.localRateLimit[].maxTokens`|integer|Maximum number of tokens that can accumulate in the local bucket.|
 |`llm.policies.localRateLimit[].tokensPerFill`|integer|Number of tokens added to the local bucket each fill interval.|
 |`llm.policies.localRateLimit[].fillInterval`|string|How often the local bucket is refilled.|
 |`llm.policies.localRateLimit[].type`|enum|Whether this limit counts requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
 |`llm.policies.localRateLimit[].key`|string|CEL expression selecting the bucket, for example `jwt.sub` for a per-user limit or<br>`jwt.team` for a per-team limit. Each distinct value gets its own bucket with the limits<br>above. Requests without a key, or whose key cannot be evaluated, share one bucket. Buckets<br>are local to one proxy instance, which keeps a bounded number of them per rule and drops the<br>least used ones.|
+|`llm.policies.concurrencyLimit`|[]object|Limits on in-flight requests, counted per key on this proxy instance.|
+|`llm.policies.concurrencyLimit[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`llm.policies.concurrencyLimit[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
 |`llm.policies.remoteRateLimit`|object|Remote rate limit checks for incoming requests.|
 |`llm.policies.remoteRateLimit.service`|object|Service reference. Service must be defined in the top level services list.|
 |`llm.policies.remoteRateLimit.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
@@ -6211,6 +6289,12 @@
 |`llm.policies.timeout.requestTimeout`|string|Maximum time allowed from the start of downstream request processing until response headers<br>are received. The response body is not included; use `responseIdleTimeout` to bound gaps<br>between body frames.|
 |`llm.policies.timeout.backendRequestTimeout`|string|Maximum time allowed for the upstream backend request.|
 |`llm.policies.timeout.responseIdleTimeout`|string|Maximum time to wait for a frame from the upstream response body.<br><br>Limits how long the gateway waits for more response data from the backend.<br>Time spent processing the response or waiting for the client to receive it does not count.<br><br>This complements the other two rather than overlapping them: both `requestTimeout` and<br>`backendRequestTimeout` stop applying once the response headers arrive, so neither places<br>any bound on how long the response body may take, and neither can distinguish a stalled<br>stream from a slow one.<br><br>The timeout is disabled when this field is unset or set to zero. It does not apply to<br>responses that switch protocols, so upgraded WebSocket and CONNECT tunnels are never<br>terminated by it.|
+|`llm.policies.retry`|object|Retry matching failed upstream requests.|
+|`llm.policies.retry.attempts`|integer|Maximum number of retries after the original request. `0` disables retries.|
+|`llm.policies.retry.backoff`|string|Delay between retry attempts.|
+|`llm.policies.retry.codes`|[]integer|HTTP response status codes that should be retried. Defaults to none.|
+|`llm.policies.retry.precondition`|string|CEL expression evaluated against the request before any attempt; when `false`,<br>retries are disabled (only the initial attempt is made), e.g. `request.method == "GET"`.<br>Retrying requires buffering the request body in memory for replay, so this lets us skip<br>that cost when the request is known to be non-retriable (e.g. streaming or websockets).|
+|`llm.policies.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
 |`mcp`|object|mcp defines a set of MCP servers exposed by the proxy. When configured, the MCP servers will be<br>served under the attached `gateways` at /mcp and /sse.<br>All MCP servers listed will be served as a single virtual MCP server.|
 |`mcp.gateways`|string|gateways attaches the MCP routes to named gateways. This can take the form of `<gateway-name>` or `<gateway-name>/<listener-name>` to attach to a specific listener within a gateway.<br>When omitted and a gateway named `default` exists, the MCP routes attach to it unless port is set.|
 |`mcp.port`|integer|port defines the port to serve the LLM routes under. Deprecated; use `gateways` instead.|
@@ -6247,6 +6331,9 @@
 |`mcp.targets[].name`|string|Name identifying this MCP target, used to prefix tool and resource names when multiplexing.|
 |`mcp.targets[].condition`|string||
 |`mcp.targets[].policies`|[`<BackendPolicies>`](#backendpolicies)|Transport policies for connecting to this target's backend. Not supported<br>on stdio targets. MCP policies (mcpAuthorization, mcpGuardrails) apply to<br>the full target set and belong on the route or `mcp.policies`.|
+|`mcp.targets[].listCache`|object|Caching for list responses that the server does not mark as cacheable for everyone.|
+|`mcp.targets[].listCache.ttl`|string|How long to cache a response. Capped by the server's `ttlMs` when it is positive.|
+|`mcp.targets[].listCache.key`|string|CEL expression identifying who may share a cached response. Requests that evaluate to the<br>same string share entries; responses are not cached for requests where it does not<br>evaluate to a string. Use verified identity such as `jwt.sub`: a client-controlled value<br>such as a request header lets any client read another user's cached list. To share entries<br>across all requests, use a constant string such as `"'all'"`.|
 |`mcp.statefulMode`|enum|Whether to keep a persistent session across requests (Stateful) or create one per request (Stateless).<br>Possible values: `stateless`, `stateful`.|
 |`mcp.prefixMode`|enum|How to namespace tool names when multiplexing: `always` prefix with the target name, or only prefix when needed (`conditional`).<br>Possible values: `conditional`, `always`, `never`.|
 |`mcp.failureMode`|enum|Behavior when one or more MCP targets fail to initialize or fail during fanout.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
@@ -6401,8 +6488,8 @@
 |`mcp.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`mcp.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`mcp.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`mcp.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`mcp.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
+|`mcp.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`mcp.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
 |`mcp.policies.backendTunnel`|object|Tunnel settings used when connecting to the backend.|
 |`mcp.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
 |`mcp.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
@@ -6413,7 +6500,7 @@
 |`mcp.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
 |`mcp.policies.backendTunnel.policies`|[`<BackendPolicies>`](#backendpolicies)|Policies to connect to the proxy backend|
 |`mcp.policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to the backend.|
-|`mcp.policies.localRateLimit`|object|Local rate limits for incoming requests.|
+|`mcp.policies.localRateLimit`|object|Local rate limits for incoming requests. Each gateway instance enforces its own limit. For a shared limit across instances, configure a remote rate limit service.|
 |`mcp.policies.localRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`mcp.policies.localRateLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
 |`mcp.policies.localRateLimit.conditional[].maxTokens`|integer|Maximum number of tokens that can accumulate in the local bucket.|
@@ -6426,6 +6513,13 @@
 |`mcp.policies.localRateLimit[].fillInterval`|string|How often the local bucket is refilled.|
 |`mcp.policies.localRateLimit[].type`|enum|Whether this limit counts requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
 |`mcp.policies.localRateLimit[].key`|string|CEL expression selecting the bucket, for example `jwt.sub` for a per-user limit or<br>`jwt.team` for a per-team limit. Each distinct value gets its own bucket with the limits<br>above. Requests without a key, or whose key cannot be evaluated, share one bucket. Buckets<br>are local to one proxy instance, which keeps a bounded number of them per rule and drops the<br>least used ones.|
+|`mcp.policies.concurrencyLimit`|object|Limits on in-flight requests, counted per key on this proxy instance.|
+|`mcp.policies.concurrencyLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`mcp.policies.concurrencyLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`mcp.policies.concurrencyLimit.conditional[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`mcp.policies.concurrencyLimit.conditional[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
+|`mcp.policies.concurrencyLimit[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`mcp.policies.concurrencyLimit[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
 |`mcp.policies.remoteRateLimit`|object|Remote rate limit checks for incoming requests.|
 |`mcp.policies.remoteRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
 |`mcp.policies.remoteRateLimit.conditional[].service`|object|Service reference. Service must be defined in the top level services list.|
@@ -6527,7 +6621,7 @@
 |`mcp.policies.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`mcp.policies.apiKey.keys[].key`|string|API key value to accept.|
 |`mcp.policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`mcp.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`mcp.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`mcp.policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`mcp.policies.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`mcp.policies.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -6555,7 +6649,7 @@
 |`mcp.policies.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`mcp.policies.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`mcp.policies.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`mcp.policies.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.policies.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`mcp.policies.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`mcp.policies.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`mcp.policies.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -6583,7 +6677,7 @@
 |`mcp.policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`mcp.policies.extAuthz.host`|string|Hostname or IP address|
 |`mcp.policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`mcp.policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`mcp.policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`mcp.policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`mcp.policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -6730,11 +6824,544 @@
 |`mcp.policies.retry`|object|Retry matching failed upstream requests.|
 |`mcp.policies.retry.attempts`|integer|Maximum number of retries after the original request. `0` disables retries.|
 |`mcp.policies.retry.backoff`|string|Delay between retry attempts.|
-|`mcp.policies.retry.codes`|[]integer|HTTP response status codes that should be retried.|
+|`mcp.policies.retry.codes`|[]integer|HTTP response status codes that should be retried. Defaults to none.|
 |`mcp.policies.retry.precondition`|string|CEL expression evaluated against the request before any attempt; when `false`,<br>retries are disabled (only the initial attempt is made), e.g. `request.method == "GET"`.<br>Retrying requires buffering the request body in memory for replay, so this lets us skip<br>that cost when the request is known to be non-retriable (e.g. streaming or websockets).|
 |`mcp.policies.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
 |`mcp.policies.delay`|object|Inject artificial latency before forwarding requests.|
 |`mcp.policies.delay.duration`|string|Artificial latency injected before the request is forwarded to the backend. Either a duration<br>string such as `2s`, or a CEL expression evaluated against the request that returns a duration<br>(e.g. `duration("500ms")`) or a number interpreted as milliseconds (e.g.<br>`random() < 0.1 ? 500 : 0` for probabilistic delay, or `int(random() * 500)` for jitter). A<br>non-positive result injects no delay.|
+|`mcp.endpoints`|[]object|endpoints serves MCP servers under their own paths. Endpoints inherit the top-level settings and<br>`policies`; a policy set on an endpoint replaces the top-level policy of the same type, except<br>`authorization` and `mcpAuthorization`, whose rules from both apply. The top-level<br>`targets` are the targets of the `/mcp` endpoint, which also serves `/sse`; list an endpoint with<br>path `/mcp` to give it its own settings or policies. Requires `gateways`.|
+|`mcp.endpoints[].path`|string|path the endpoint is served under, for example `/eng/mcp`. Clients connect with Streamable HTTP.|
+|`mcp.endpoints[].targets`|[]object|MCP server targets to multiplex together.|
+|`mcp.endpoints[].targets[].sse`|object|Connect to a remote MCP server over HTTP with Server-Sent Events (SSE) streaming.|
+|`mcp.endpoints[].targets[].sse.host`|string|Hostname or URI of the MCP server, for example `https://example.com` or `example.com:443`.|
+|`mcp.endpoints[].targets[].sse.host`|string|Hostname or IP address of the MCP server.|
+|`mcp.endpoints[].targets[].sse.port`|integer|Port on the MCP server to connect to.|
+|`mcp.endpoints[].targets[].sse.path`|string|Request path on the MCP server.|
+|`mcp.endpoints[].targets[].sse.backend`|string||
+|`mcp.endpoints[].targets[].sse.path`|string||
+|`mcp.endpoints[].targets[].mcp`|object||
+|`mcp.endpoints[].targets[].mcp.host`|string|Hostname or URI of the MCP server, for example `https://example.com` or `example.com:443`.|
+|`mcp.endpoints[].targets[].mcp.host`|string|Hostname or IP address of the MCP server.|
+|`mcp.endpoints[].targets[].mcp.port`|integer|Port on the MCP server to connect to.|
+|`mcp.endpoints[].targets[].mcp.path`|string|Request path on the MCP server.|
+|`mcp.endpoints[].targets[].mcp.backend`|string||
+|`mcp.endpoints[].targets[].mcp.path`|string||
+|`mcp.endpoints[].targets[].stdio`|object||
+|`mcp.endpoints[].targets[].stdio.cmd`|string||
+|`mcp.endpoints[].targets[].stdio.args`|[]string||
+|`mcp.endpoints[].targets[].stdio.env`|object||
+|`mcp.endpoints[].targets[].stdio.clear_env`|boolean||
+|`mcp.endpoints[].targets[].openapi`|object|Expose the operations in an OpenAPI schema as MCP tools.<br>A non-root path in `host` or `path` replaces the schema's server path.|
+|`mcp.endpoints[].targets[].openapi.host`|string|Hostname or URI of the MCP server, for example `https://example.com` or `example.com:443`.|
+|`mcp.endpoints[].targets[].openapi.host`|string|Hostname or IP address of the MCP server.|
+|`mcp.endpoints[].targets[].openapi.port`|integer|Port on the MCP server to connect to.|
+|`mcp.endpoints[].targets[].openapi.path`|string|Request path on the MCP server.|
+|`mcp.endpoints[].targets[].openapi.backend`|string||
+|`mcp.endpoints[].targets[].openapi.path`|string||
+|`mcp.endpoints[].targets[].openapi.schema`|object||
+|`mcp.endpoints[].targets[].openapi.schema.file`|string|Path to a file on disk to load the value from.|
+|`mcp.endpoints[].targets[].openapi.schema.url`|string||
+|`mcp.endpoints[].targets[].name`|string|Name identifying this MCP target, used to prefix tool and resource names when multiplexing.|
+|`mcp.endpoints[].targets[].condition`|string||
+|`mcp.endpoints[].targets[].policies`|[`<BackendPolicies>`](#backendpolicies)|Transport policies for connecting to this target's backend. Not supported<br>on stdio targets. MCP policies (mcpAuthorization, mcpGuardrails) apply to<br>the full target set and belong on the route or `mcp.policies`.|
+|`mcp.endpoints[].targets[].listCache`|object|Caching for list responses that the server does not mark as cacheable for everyone.|
+|`mcp.endpoints[].targets[].listCache.ttl`|string|How long to cache a response. Capped by the server's `ttlMs` when it is positive.|
+|`mcp.endpoints[].targets[].listCache.key`|string|CEL expression identifying who may share a cached response. Requests that evaluate to the<br>same string share entries; responses are not cached for requests where it does not<br>evaluate to a string. Use verified identity such as `jwt.sub`: a client-controlled value<br>such as a request header lets any client read another user's cached list. To share entries<br>across all requests, use a constant string such as `"'all'"`.|
+|`mcp.endpoints[].statefulMode`|enum|Possible values: `stateless`, `stateful`.|
+|`mcp.endpoints[].prefixMode`|enum|Possible values: `conditional`, `always`, `never`.|
+|`mcp.endpoints[].failureMode`|enum|Possible values: `failClosed`, `failOpen`.|
+|`mcp.endpoints[].sseKeepAlive`|string||
+|`mcp.endpoints[].dnsRebindingProtection`|boolean||
+|`mcp.endpoints[].server`|object||
+|`mcp.endpoints[].server.name`|string|Overrides `serverInfo.name`. Must be set together with `version` — setting only one<br>would otherwise mix an overridden name with agentgateway's own version, or vice versa.<br>Defaults to `agentgateway` when unset.|
+|`mcp.endpoints[].server.version`|string|Overrides `serverInfo.version`. Must be set together with `name`, for the same reason.<br>Defaults to the build version when unset.|
+|`mcp.endpoints[].server.title`|string|Overrides `serverInfo.title`. Unset by default.|
+|`mcp.endpoints[].server.instructions`|string|Overrides the gateway preamble prepended to merged upstream instructions.<br>Defaults to a generic gateway description when unset.|
+|`mcp.endpoints[].policies`|object|Policies applied to MCP requests for this endpoint, on top of the top-level `policies`.|
+|`mcp.endpoints[].policies.requestHeaderModifier`|object|Modify request headers before forwarding.|
+|`mcp.endpoints[].policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
+|`mcp.endpoints[].policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
+|`mcp.endpoints[].policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
+|`mcp.endpoints[].policies.responseHeaderModifier`|object|Modify response headers before returning to the client.|
+|`mcp.endpoints[].policies.responseHeaderModifier.add`|object|Headers to append without replacing existing values.|
+|`mcp.endpoints[].policies.responseHeaderModifier.set`|object|Headers to set, replacing any existing values.|
+|`mcp.endpoints[].policies.responseHeaderModifier.remove`|[]string|Header names to remove.|
+|`mcp.endpoints[].policies.requestRedirect`|object|Return a redirect response instead of forwarding the request.|
+|`mcp.endpoints[].policies.requestRedirect.scheme`|string|Scheme to use in the redirect URL, such as `http` or `https`.|
+|`mcp.endpoints[].policies.requestRedirect.authority`|object|Host or port rewrite to apply to the redirect URL.|
+|`mcp.endpoints[].policies.requestRedirect.authority.full`|string|Replace the full authority, including host and optional port.|
+|`mcp.endpoints[].policies.requestRedirect.authority.host`|string|Replace only the host and preserve the effective port.|
+|`mcp.endpoints[].policies.requestRedirect.authority.port`|integer|Replace only the port.|
+|`mcp.endpoints[].policies.requestRedirect.path`|object|Path rewrite to apply to the redirect URL.|
+|`mcp.endpoints[].policies.requestRedirect.path.full`|string|Replace the full request path.|
+|`mcp.endpoints[].policies.requestRedirect.path.prefix`|string|Replace only the matched path prefix.|
+|`mcp.endpoints[].policies.requestRedirect.status`|integer|HTTP status code to return for the redirect.|
+|`mcp.endpoints[].policies.urlRewrite`|object|Rewrite the request path or authority before forwarding.|
+|`mcp.endpoints[].policies.urlRewrite.authority`|object|Host or port rewrite to apply before forwarding the request.|
+|`mcp.endpoints[].policies.urlRewrite.authority.full`|string|Replace the full authority, including host and optional port.|
+|`mcp.endpoints[].policies.urlRewrite.authority.host`|string|Replace only the host and preserve the effective port.|
+|`mcp.endpoints[].policies.urlRewrite.authority.port`|integer|Replace only the port.|
+|`mcp.endpoints[].policies.urlRewrite.path`|object|Path rewrite to apply before forwarding the request.|
+|`mcp.endpoints[].policies.urlRewrite.path.full`|string|Replace the full request path.|
+|`mcp.endpoints[].policies.urlRewrite.path.prefix`|string|Replace only the matched path prefix.|
+|`mcp.endpoints[].policies.requestMirror`|object|Send a copy of matching requests to another backend.|
+|`mcp.endpoints[].policies.requestMirror.backend`|object|Backend that receives mirrored request copies.<br>Exactly one of service, host, or backend may be set.|
+|`mcp.endpoints[].policies.requestMirror.backend.service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.requestMirror.backend.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.requestMirror.backend.service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.requestMirror.backend.host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.requestMirror.backend.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.requestMirror.percentage`|number|Fraction of matching requests to mirror, from 0.0 to 1.0.|
+|`mcp.endpoints[].policies.directResponse`|object|Return a configured response instead of forwarding the request.|
+|`mcp.endpoints[].policies.directResponse.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`mcp.endpoints[].policies.directResponse.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`mcp.endpoints[].policies.directResponse.conditional[].body`|array|Static response body, encoded as bytes.|
+|`mcp.endpoints[].policies.directResponse.conditional[].bodyExpression`|string|CEL expression that computes the response body.|
+|`mcp.endpoints[].policies.directResponse.conditional[].headers`|object|Response headers computed from CEL expressions.|
+|`mcp.endpoints[].policies.directResponse.conditional[].status`|integer|HTTP status code to return.|
+|`mcp.endpoints[].policies.directResponse.body`|array|Static response body, encoded as bytes.|
+|`mcp.endpoints[].policies.directResponse.bodyExpression`|string|CEL expression that computes the response body.|
+|`mcp.endpoints[].policies.directResponse.headers`|object|Response headers computed from CEL expressions.|
+|`mcp.endpoints[].policies.directResponse.status`|integer|HTTP status code to return.|
+|`mcp.endpoints[].policies.cors`|object|Handle CORS preflight requests and append configured CORS headers to applicable requests.|
+|`mcp.endpoints[].policies.cors.allowCredentials`|boolean|Add `Access-Control-Allow-Credentials: true` on allowed CORS responses.|
+|`mcp.endpoints[].policies.cors.allowHeaders`|[]string|Values to return in `Access-Control-Allow-Headers` for allowed preflight requests.|
+|`mcp.endpoints[].policies.cors.allowMethods`|[]string|Values to return in `Access-Control-Allow-Methods` for allowed preflight requests.|
+|`mcp.endpoints[].policies.cors.allowOrigins`|[]string|Request origins that receive CORS response headers. Use `*` to match any origin.|
+|`mcp.endpoints[].policies.cors.exposeHeaders`|[]string|Values to return in `Access-Control-Expose-Headers` for allowed CORS responses.|
+|`mcp.endpoints[].policies.cors.maxAge`|string|Value to return in `Access-Control-Max-Age` for allowed preflight requests.|
+|`mcp.endpoints[].policies.mcpAuthorization`|object|Authorization rules for MCP requests.|
+|`mcp.endpoints[].policies.mcpAuthorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
+|`mcp.endpoints[].policies.mcpAuthorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
+|`mcp.endpoints[].policies.mcpAuthorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
+|`mcp.endpoints[].policies.mcpAuthorization.rules[].require`|string|Require this CEL expression to be true.|
+|`mcp.endpoints[].policies.mcpGuardrails`|object|Remote and in-process CEL policy processors for MCP requests and responses.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors`|[]object|Ordered list of policy processors applied to matched methods; the first<br>to reject a request short-circuits the chain. Processors may run on the<br>request or response side, or both; see `Processor.methods`.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].failureMode`|enum|Behavior when the processor is unavailable or returns an error.<br>Possible values: `failClosed`, `failOpen`.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].metadata`|object|CEL expressions evaluated per request and sent to the processor as metadata.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].requestHeaders`|object|Which incoming request headers are forwarded to the policy server.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].requestHeaders.allowed`|[]string|Headers to forward; an empty list forwards all headers.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].requestHeaders.disallowed`|[]string|Headers to drop; takes precedence over the allow list.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].kind`|enum|Possible values: `remote`.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].reject`|string|Reject with this message. Exactly one of `reject` or `transform` is required.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].transform`|string|Returns a replacement body (`mcp.params` on requests or `mcp.result` on responses).<br>Use `merge` to preserve fields you do not wish to mutate; `null` leaves the body unchanged.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].condition`|string|Condition gating the action; absent means always.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].kind`|enum|Possible values: `expression`.|
+|`mcp.endpoints[].policies.mcpGuardrails.processors[].methods`|object|Allowlist: only methods listed here run through this processor, at the<br>configured phase. Keys may be exact (`tools/call`), prefix (`tools/*`),<br>or suffix (`*/list`) wildcards, or `*` for all methods. Methods matching<br>no key bypass this processor; see [`phase::resolve`] for match precedence.|
+|`mcp.endpoints[].policies.authorization`|object|Authorization rules for incoming HTTP requests.|
+|`mcp.endpoints[].policies.authorization.rules`|[]object|CEL authorization rules to evaluate for a request.|
+|`mcp.endpoints[].policies.authorization.rules[].allow`|string|Allow the request when this CEL expression is true.|
+|`mcp.endpoints[].policies.authorization.rules[].deny`|string|Deny the request when this CEL expression is true. This mode is not<br>recommended because expression failures fail to deny; prefer `Allow` or<br>`Require`. If used, design expressions defensively against evaluation errors.|
+|`mcp.endpoints[].policies.authorization.rules[].require`|string|Require this CEL expression to be true.|
+|`mcp.endpoints[].policies.mcpAuthentication`|object|Authenticate MCP clients.|
+|`mcp.endpoints[].policies.mcpAuthentication.issuer`|string|Expected token issuer, matched against the JWT `iss` claim.|
+|`mcp.endpoints[].policies.mcpAuthentication.audiences`|[]string|Accepted token audiences, matched against the JWT `aud` claim.<br>If unset, audience validation is disabled.|
+|`mcp.endpoints[].policies.mcpAuthentication.provider`|object|Identity provider type used to derive MCP authorization metadata and default JWKS URLs.|
+|`mcp.endpoints[].policies.mcpAuthentication.provider.auth0`|object||
+|`mcp.endpoints[].policies.mcpAuthentication.provider.keycloak`|object||
+|`mcp.endpoints[].policies.mcpAuthentication.provider.okta`|object||
+|`mcp.endpoints[].policies.mcpAuthentication.provider.descope`|object||
+|`mcp.endpoints[].policies.mcpAuthentication.provider.authentik`|object||
+|`mcp.endpoints[].policies.mcpAuthentication.provider.entra`|object||
+|`mcp.endpoints[].policies.mcpAuthentication.resourceMetadata`|object|Protected resource metadata returned to MCP clients.|
+|`mcp.endpoints[].policies.mcpAuthentication.resourceMetadata.*`|any||
+|`mcp.endpoints[].policies.mcpAuthentication.jwks`|object|JSON Web Key Set used to verify token signatures. Can be inline, from a file, or fetched remotely.<br>If omitted, the JWKS URL is derived from the issuer and provider.|
+|`mcp.endpoints[].policies.mcpAuthentication.jwks.file`|string|Path to a file on disk to load the value from.|
+|`mcp.endpoints[].policies.mcpAuthentication.jwks.url`|string||
+|`mcp.endpoints[].policies.mcpAuthentication.mode`|enum|Controls whether MCP requests must include a valid JWT.<br>Possible values: `strict`, `optional`, `permissive`.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation`|object|Where to read the JWT from in incoming MCP requests.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation.header`|object|Read the credential from an HTTP header.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation.header.name`|string|Header name containing the credential.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
+|`mcp.endpoints[].policies.mcpAuthentication.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
+|`mcp.endpoints[].policies.mcpAuthentication.jwtValidationOptions`|object|Claim requirements to enforce after the token signature is verified.|
+|`mcp.endpoints[].policies.mcpAuthentication.jwtValidationOptions.requiredClaims`|[]string|Claims that must be present in the token before validation.<br>Only "exp", "nbf", "aud", "iss", "sub" are enforced; others<br>(including "iat" and "jti") are ignored.<br>Defaults to ["exp"]. Use an empty list to add no claim requirements beyond<br>those implied by the configured issuer and audiences.|
+|`mcp.endpoints[].policies.mcpAuthentication.clientId`|string|OAuth client ID advertised to MCP clients when needed.|
+|`mcp.endpoints[].policies.mcpAuthentication.clientSecret`|string|OAuth client secret injected into proxied token requests for confidential clients.<br>Currently used by the `entra` provider, whose Web-platform app registrations require a<br>client secret at the token endpoint.|
+|`mcp.endpoints[].policies.a2a`|object|Mark this traffic as A2A to enable A2A processing and telemetry.|
+|`mcp.endpoints[].policies.ai`|object|Mark this as LLM traffic to enable LLM processing.|
+|`mcp.endpoints[].policies.ai.promptGuard`|[`<Guardrails>`](#guardrails)|Prompt and response guardrails to apply to LLM traffic.|
+|`mcp.endpoints[].policies.ai.defaults`|object|Default request body values added only when the client did not provide them.|
+|`mcp.endpoints[].policies.ai.defaults.*`|any||
+|`mcp.endpoints[].policies.ai.overrides`|object|Request body values that replace client-provided values.|
+|`mcp.endpoints[].policies.ai.overrides.*`|any||
+|`mcp.endpoints[].policies.ai.transformations`|object|Request body values computed from CEL expressions.|
+|`mcp.endpoints[].policies.ai.finalTransformations`|object|Request body values computed from CEL expressions.<br>These are applied after conversion to the provider's request format.|
+|`mcp.endpoints[].policies.ai.prompts`|object|Messages to add before or after the client prompt.|
+|`mcp.endpoints[].policies.ai.prompts.append`|[]object|Messages appended to the end of each chat request.|
+|`mcp.endpoints[].policies.ai.prompts.append[].role`|string|Message role, such as "system", "user", or "assistant".|
+|`mcp.endpoints[].policies.ai.prompts.append[].content`|string|Message text content.|
+|`mcp.endpoints[].policies.ai.prompts.prepend`|[]object|Messages prepended to the beginning of each chat request.|
+|`mcp.endpoints[].policies.ai.prompts.prepend[].role`|string|Message role, such as "system", "user", or "assistant".|
+|`mcp.endpoints[].policies.ai.prompts.prepend[].content`|string|Message text content.|
+|`mcp.endpoints[].policies.ai.modelAliases`|object|Model name aliases that rewrite requested model names.|
+|`mcp.endpoints[].policies.ai.promptCaching`|object|Prompt caching settings for providers that support cache markers.|
+|`mcp.endpoints[].policies.ai.promptCaching.cacheSystem`|boolean|Add cache markers to system prompts when supported by the provider.|
+|`mcp.endpoints[].policies.ai.promptCaching.cacheMessages`|boolean|Add cache markers to chat messages when supported by the provider.|
+|`mcp.endpoints[].policies.ai.promptCaching.cacheTools`|boolean|Add cache markers to tool definitions when supported by the provider.|
+|`mcp.endpoints[].policies.ai.promptCaching.minTokens`|integer|Minimum prompt size required before cache markers are added.|
+|`mcp.endpoints[].policies.ai.promptCaching.cacheMessageOffset`|integer|Message offset used when choosing where to place cache markers.|
+|`mcp.endpoints[].policies.ai.routes`|object|Route type overrides selected by request path suffix.|
+|`mcp.endpoints[].policies.backendTLS`|object|TLS settings used when connecting to the backend.|
+|`mcp.endpoints[].policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
+|`mcp.endpoints[].policies.backendTLS.key`|string|Private key file for the client certificate.|
+|`mcp.endpoints[].policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
+|`mcp.endpoints[].policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
+|`mcp.endpoints[].policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
+|`mcp.endpoints[].policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
+|`mcp.endpoints[].policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
+|`mcp.endpoints[].policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
+|`mcp.endpoints[].policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`mcp.endpoints[].policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
+|`mcp.endpoints[].policies.backendTunnel`|object|Tunnel settings used when connecting to the backend.|
+|`mcp.endpoints[].policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
+|`mcp.endpoints[].policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.backendTunnel.proxy.host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
+|`mcp.endpoints[].policies.backendTunnel.policies`|[`<BackendPolicies>`](#backendpolicies)|Policies to connect to the proxy backend|
+|`mcp.endpoints[].policies.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to the backend.|
+|`mcp.endpoints[].policies.localRateLimit`|object|Local rate limits for incoming requests. Each gateway instance enforces its own limit. For a shared limit across instances, configure a remote rate limit service.|
+|`mcp.endpoints[].policies.localRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`mcp.endpoints[].policies.localRateLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`mcp.endpoints[].policies.localRateLimit.conditional[].maxTokens`|integer|Maximum number of tokens that can accumulate in the local bucket.|
+|`mcp.endpoints[].policies.localRateLimit.conditional[].tokensPerFill`|integer|Number of tokens added to the local bucket each fill interval.|
+|`mcp.endpoints[].policies.localRateLimit.conditional[].fillInterval`|string|How often the local bucket is refilled.|
+|`mcp.endpoints[].policies.localRateLimit.conditional[].type`|enum|Whether this limit counts requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
+|`mcp.endpoints[].policies.localRateLimit.conditional[].key`|string|CEL expression selecting the bucket, for example `jwt.sub` for a per-user limit or<br>`jwt.team` for a per-team limit. Each distinct value gets its own bucket with the limits<br>above. Requests without a key, or whose key cannot be evaluated, share one bucket. Buckets<br>are local to one proxy instance, which keeps a bounded number of them per rule and drops the<br>least used ones.|
+|`mcp.endpoints[].policies.localRateLimit[].maxTokens`|integer|Maximum number of tokens that can accumulate in the local bucket.|
+|`mcp.endpoints[].policies.localRateLimit[].tokensPerFill`|integer|Number of tokens added to the local bucket each fill interval.|
+|`mcp.endpoints[].policies.localRateLimit[].fillInterval`|string|How often the local bucket is refilled.|
+|`mcp.endpoints[].policies.localRateLimit[].type`|enum|Whether this limit counts requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
+|`mcp.endpoints[].policies.localRateLimit[].key`|string|CEL expression selecting the bucket, for example `jwt.sub` for a per-user limit or<br>`jwt.team` for a per-team limit. Each distinct value gets its own bucket with the limits<br>above. Requests without a key, or whose key cannot be evaluated, share one bucket. Buckets<br>are local to one proxy instance, which keeps a bounded number of them per rule and drops the<br>least used ones.|
+|`mcp.endpoints[].policies.concurrencyLimit`|object|Limits on in-flight requests, counted per key on this proxy instance.|
+|`mcp.endpoints[].policies.concurrencyLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`mcp.endpoints[].policies.concurrencyLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`mcp.endpoints[].policies.concurrencyLimit.conditional[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`mcp.endpoints[].policies.concurrencyLimit.conditional[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
+|`mcp.endpoints[].policies.concurrencyLimit[].limit`|integer|Maximum number of in-flight requests allowed per key. Requests over the limit are rejected<br>with a 429.|
+|`mcp.endpoints[].policies.concurrencyLimit[].key`|string|CEL expression selecting the counter, for example `jwt.sub` or<br>`jwt.sub + "/" + llm.requestModel`. Each distinct value gets its own counter. Requests<br>without a key, or whose key is empty or cannot be evaluated, share one counter.|
+|`mcp.endpoints[].policies.remoteRateLimit`|object|Remote rate limit checks for incoming requests.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].domain`|string|Rate limit domain sent to the remote rate limit service.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].descriptors`|[]object|Descriptors sent to the remote rate limit service.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].descriptors[].entries`|[]object|Descriptor key/value entries. Values are CEL expressions evaluated from the request.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].descriptors[].entries[].key`|string|Descriptor entry key sent to the remote rate limit service.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].descriptors[].entries[].value`|string|CEL expression used to compute the descriptor entry value.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].descriptors[].type`|enum|Whether this descriptor limits requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].descriptors[].cost`|string|cost determines the optional expression to determine the cost of the request.<br>If unset, type `requests` defaults to `1`, and type `tokens` defaults to `llm.totalTokens`.<br>If the expression fails to evaluate, the descriptor is skipped.<br>Costs for type `requests` are evaluated during request processing. Costs for type `tokens`<br>are evaluated upon request completion.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].descriptors[].limitOverride`|string|limitOverride determines the optional expression to determine the limit of the request.<br>This tells the remote server what limit to apply to the request.<br>Note: this does not specify the *cost* of the request, which is done by the `cost` field.<br>The expression must evaluate to a map with `unit` and `requestsPerUnit` keys. For example:<br>`{"unit":"second","requestsPerUnit":100}`.<br>Valid units: second, minute, hour, day, month, year<br>If the expression fails to evaluate, the descriptor is skipped.|
+|`mcp.endpoints[].policies.remoteRateLimit.conditional[].failureMode`|enum|Behavior when the remote rate limit service is unavailable or returns an error.<br>Defaults to failClosed, denying requests with a 500 status on service failure.<br>Possible values: `failClosed`, `FailClosed`, `failOpen`, `FailOpen`.|
+|`mcp.endpoints[].policies.remoteRateLimit.service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.remoteRateLimit.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.remoteRateLimit.service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.remoteRateLimit.host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.remoteRateLimit.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.remoteRateLimit.domain`|string|Rate limit domain sent to the remote rate limit service.|
+|`mcp.endpoints[].policies.remoteRateLimit.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.remoteRateLimit.descriptors`|[]object|Descriptors sent to the remote rate limit service.|
+|`mcp.endpoints[].policies.remoteRateLimit.descriptors[].entries`|[]object|Descriptor key/value entries. Values are CEL expressions evaluated from the request.|
+|`mcp.endpoints[].policies.remoteRateLimit.descriptors[].entries[].key`|string|Descriptor entry key sent to the remote rate limit service.|
+|`mcp.endpoints[].policies.remoteRateLimit.descriptors[].entries[].value`|string|CEL expression used to compute the descriptor entry value.|
+|`mcp.endpoints[].policies.remoteRateLimit.descriptors[].type`|enum|Whether this descriptor limits requests or LLM tokens.<br>Possible values: `requests`, `tokens`.|
+|`mcp.endpoints[].policies.remoteRateLimit.descriptors[].cost`|string|cost determines the optional expression to determine the cost of the request.<br>If unset, type `requests` defaults to `1`, and type `tokens` defaults to `llm.totalTokens`.<br>If the expression fails to evaluate, the descriptor is skipped.<br>Costs for type `requests` are evaluated during request processing. Costs for type `tokens`<br>are evaluated upon request completion.|
+|`mcp.endpoints[].policies.remoteRateLimit.descriptors[].limitOverride`|string|limitOverride determines the optional expression to determine the limit of the request.<br>This tells the remote server what limit to apply to the request.<br>Note: this does not specify the *cost* of the request, which is done by the `cost` field.<br>The expression must evaluate to a map with `unit` and `requestsPerUnit` keys. For example:<br>`{"unit":"second","requestsPerUnit":100}`.<br>Valid units: second, minute, hour, day, month, year<br>If the expression fails to evaluate, the descriptor is skipped.|
+|`mcp.endpoints[].policies.remoteRateLimit.failureMode`|enum|Behavior when the remote rate limit service is unavailable or returns an error.<br>Defaults to failClosed, denying requests with a 500 status on service failure.<br>Possible values: `failClosed`, `FailClosed`, `failOpen`, `FailOpen`.|
+|`mcp.endpoints[].policies.jwtAuth`|object|Authenticate incoming requests with JWT bearer tokens.|
+|`mcp.endpoints[].policies.jwtAuth.mode`|enum|Controls whether requests must include a JWT and how validation failures are handled.<br>Possible values: `strict`, `optional`, `permissive`.|
+|`mcp.endpoints[].policies.jwtAuth.location`|object|Where to read the JWT from in incoming requests.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
+|`mcp.endpoints[].policies.jwtAuth.location.header`|object|Read the credential from an HTTP header.|
+|`mcp.endpoints[].policies.jwtAuth.location.header.name`|string|Header name containing the credential.|
+|`mcp.endpoints[].policies.jwtAuth.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
+|`mcp.endpoints[].policies.jwtAuth.location.queryParameter`|object|Read the credential from a URL query parameter.|
+|`mcp.endpoints[].policies.jwtAuth.location.queryParameter.name`|string|Query parameter name containing the credential.|
+|`mcp.endpoints[].policies.jwtAuth.location.cookie`|object|Read the credential from a request cookie.|
+|`mcp.endpoints[].policies.jwtAuth.location.cookie.name`|string|Cookie name containing the credential.|
+|`mcp.endpoints[].policies.jwtAuth.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
+|`mcp.endpoints[].policies.jwtAuth.preserveToken`|boolean|Keep a successfully validated JWT in its original location.|
+|`mcp.endpoints[].policies.jwtAuth.providers`|[]object|Trusted issuers and their signing keys.|
+|`mcp.endpoints[].policies.jwtAuth.providers[].issuer`|string|Expected token issuer. The JWT `iss` claim is required and must match.|
+|`mcp.endpoints[].policies.jwtAuth.providers[].audiences`|[]string|Accepted token audiences. A non-empty list requires a matching JWT `aud` claim.|
+|`mcp.endpoints[].policies.jwtAuth.providers[].jwks`|object|JSON Web Key Set used to verify token signatures. Can be inline, from a file, or fetched remotely.|
+|`mcp.endpoints[].policies.jwtAuth.providers[].jwks.file`|string|Path to a file on disk to load the value from.|
+|`mcp.endpoints[].policies.jwtAuth.providers[].jwks.url`|string||
+|`mcp.endpoints[].policies.jwtAuth.providers[].jwtValidationOptions`|object|Claim requirements to enforce after the token signature is verified.|
+|`mcp.endpoints[].policies.jwtAuth.providers[].jwtValidationOptions.requiredClaims`|[]string|Claims that must be present in the token before validation.<br>Only "exp", "nbf", "aud", "iss", "sub" are enforced; others<br>(including "iat" and "jti") are ignored.<br>Defaults to ["exp"]. Use an empty list to add no claim requirements beyond<br>those implied by the configured issuer and audiences.|
+|`mcp.endpoints[].policies.jwtAuth.issuer`|string|Expected token issuer. The JWT `iss` claim is required and must match.|
+|`mcp.endpoints[].policies.jwtAuth.audiences`|[]string|Accepted token audiences. A non-empty list requires a matching JWT `aud` claim.|
+|`mcp.endpoints[].policies.jwtAuth.jwks`|object|JSON Web Key Set used to verify token signatures. Can be inline, from a file, or fetched remotely.|
+|`mcp.endpoints[].policies.jwtAuth.jwks.file`|string|Path to a file on disk to load the value from.|
+|`mcp.endpoints[].policies.jwtAuth.jwks.url`|string||
+|`mcp.endpoints[].policies.jwtAuth.jwtValidationOptions`|object|Claim requirements to enforce after the token signature is verified.|
+|`mcp.endpoints[].policies.jwtAuth.jwtValidationOptions.requiredClaims`|[]string|Claims that must be present in the token before validation.<br>Only "exp", "nbf", "aud", "iss", "sub" are enforced; others<br>(including "iat" and "jti") are ignored.<br>Defaults to ["exp"]. Use an empty list to add no claim requirements beyond<br>those implied by the configured issuer and audiences.|
+|`mcp.endpoints[].policies.oidc`|object|Authenticate browser requests with OIDC authorization code flow.|
+|`mcp.endpoints[].policies.oidc.issuer`|string|Issuer used for discovery and ID token validation.|
+|`mcp.endpoints[].policies.oidc.discovery`|object|Optional discovery document override. If omitted, discovery uses<br>`${issuer}/.well-known/openid-configuration`.|
+|`mcp.endpoints[].policies.oidc.discovery.file`|string|Path to a file on disk to load the value from.|
+|`mcp.endpoints[].policies.oidc.discovery.url`|string||
+|`mcp.endpoints[].policies.oidc.authorizationEndpoint`|string|Authorization endpoint used to start the browser login flow.|
+|`mcp.endpoints[].policies.oidc.tokenEndpoint`|string|Token endpoint used to exchange the authorization code.|
+|`mcp.endpoints[].policies.oidc.tokenEndpointAuth`|enum|Token endpoint client authentication method for explicit provider configuration.<br><br>Discovery mode derives this from provider metadata. Explicit mode defaults to<br>`clientSecretBasic` when omitted.<br>Possible values: `clientSecretBasic`, `clientSecretPost`.|
+|`mcp.endpoints[].policies.oidc.jwks`|object|JWKS source used to validate returned ID tokens.|
+|`mcp.endpoints[].policies.oidc.jwks.file`|string|Path to a file on disk to load the value from.|
+|`mcp.endpoints[].policies.oidc.jwks.url`|string||
+|`mcp.endpoints[].policies.oidc.clientId`|string|OAuth2 client identifier used for authorization and token exchange.|
+|`mcp.endpoints[].policies.oidc.clientSecret`|string|OAuth2 client secret used for token exchange.|
+|`mcp.endpoints[].policies.oidc.redirectURI`|string|Absolute callback URI handled by the gateway.<br>Unauthenticated document navigations are redirected back through this login flow.|
+|`mcp.endpoints[].policies.oidc.scopes`|[]string|Additional OAuth2 scopes to request. `openid` is always included. Add `offline_access` when<br>the provider requires it to issue a refresh token; returned refresh tokens are used<br>automatically.|
+|`mcp.endpoints[].policies.oidc.sessionTtl`|string|Lifetime of the browser session cookie. Defaults to 7 days.<br>The effective expiry is capped at the ID token's `exp`.|
+|`mcp.endpoints[].policies.oidc.login`|object|Optional explicit login endpoint and pre-login redirect. Omit for automatic OAuth login.|
+|`mcp.endpoints[].policies.oidc.login.path`|string|Local endpoint that starts OAuth, for example `/auth/login`. Point your sign-in<br>link here, optionally with `?returnTo=/app` to choose the destination after login.<br>`returnTo` must be a safe local path and defaults to `/`.<br>This endpoint is handled by the policy, not forwarded to your application.|
+|`mcp.endpoints[].policies.oidc.login.redirect`|string|Local page to redirect unauthenticated browser navigations to, for example<br>`/login`. This happens BEFORE authentication; it is not the OAuth callback or<br>the destination after successful login. The gateway appends `returnTo` so your<br>page can preserve it in its sign-in link to `login.path`.<br>Serve this page and its assets on routes that bypass authentication, using a<br>conditional policy or separate routes. This setting does not make them public.<br>Fetch requests receive 401 with this destination in the Location header.<br>If omitted, unauthenticated navigations start OAuth directly.|
+|`mcp.endpoints[].policies.oidc.logout`|object|Optional logout endpoint. Independent of login; omit to disable the logout endpoint.|
+|`mcp.endpoints[].policies.oidc.logout.path`|string|Local endpoint that clears this policy's session and login transaction cookies,<br>for example `/auth/logout`. Submit a POST from the callback URI's origin;<br>requests without a matching Origin header are rejected. The policy handles<br>this endpoint even when there is no valid session. This does not log out of<br>the identity provider or revoke tokens.|
+|`mcp.endpoints[].policies.oidc.logout.redirect`|string|Local destination for the 303 redirect AFTER logout, for example `/signed-out`.<br>Defaults to `login.redirect` if configured, otherwise `/`. Make the destination<br>public through routing or a conditional policy; a protected destination can<br>immediately start another OAuth login using the existing identity-provider session.|
+|`mcp.endpoints[].policies.oidc.credentials`|enum|Credentials accepted for authentication. Defaults to `session`, or `sessionOrBearer`<br>for `ui.policies.oidc`.<br>Possible values: `session`, `sessionOrBearer`, `permissive`.|
+|`mcp.endpoints[].policies.basicAuth`|object|Authenticate incoming requests with Basic Auth credentials from an htpasswd user database.|
+|`mcp.endpoints[].policies.basicAuth.htpasswd`|object|User database in htpasswd format. Can be inline or loaded from a file.|
+|`mcp.endpoints[].policies.basicAuth.htpasswd.file`|string|Path to a file on disk to load the value from.|
+|`mcp.endpoints[].policies.basicAuth.realm`|string|Realm shown in the `WWW-Authenticate` response header when credentials are missing or invalid.|
+|`mcp.endpoints[].policies.basicAuth.mode`|enum|Controls whether requests must include valid Basic Auth credentials.<br>Possible values: `strict`, `optional`.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation`|object|Where to read the Basic Auth credentials from in incoming requests.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation.header`|object|Read the credential from an HTTP header.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation.header.name`|string|Header name containing the credential.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
+|`mcp.endpoints[].policies.basicAuth.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
+|`mcp.endpoints[].policies.apiKey`|object|Authenticate incoming requests with API keys.|
+|`mcp.endpoints[].policies.apiKey.keys`|[]object|API keys that are accepted by this policy.|
+|`mcp.endpoints[].policies.apiKey.keys[].key`|string|API key value to accept.|
+|`mcp.endpoints[].policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
+|`mcp.endpoints[].policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`mcp.endpoints[].policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
+|`mcp.endpoints[].policies.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
+|`mcp.endpoints[].policies.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
+|`mcp.endpoints[].policies.apiKey.keys[].budgets[].limit.unit`|enum|Possible values: `USD`, `Tokens`.|
+|`mcp.endpoints[].policies.apiKey.keys[].budgets[].limit.amount`|number||
+|`mcp.endpoints[].policies.apiKey.keys[].budgets[].window`|object|Rolling window over which usage will be accumulated. If unset, usage accumulates for the<br>lifetime of the budget and is never reset.|
+|`mcp.endpoints[].policies.apiKey.keys[].budgets[].window.rolling`|string|Duration of the fixed usage window, for example `1h`, `24h`, or `30d`.<br>Windows are aligned to the Unix epoch rather than starting with the first request: `1h`<br>follows UTC clock hours, `24h` starts at midnight UTC, and `30d` uses consecutive 30-day<br>periods rather than calendar months.|
+|`mcp.endpoints[].policies.apiKey.keys[].budgets[].onBudgetExceeded`|enum|Action taken when the budget is exceeded.<br>Possible values: `Audit`, `Block`.|
+|`mcp.endpoints[].policies.apiKey.keys[].keyHash`|string|SHA-256 hash of an API key value to accept, in `sha256:<hex>` format.|
+|`mcp.endpoints[].policies.apiKey.mode`|enum|Controls whether requests must include a valid API key.<br>Possible values: `strict`, `optional`, `permissive`.|
+|`mcp.endpoints[].policies.apiKey.location`|object|Where to read the API key from in incoming requests.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
+|`mcp.endpoints[].policies.apiKey.location.header`|object|Read the credential from an HTTP header.|
+|`mcp.endpoints[].policies.apiKey.location.header.name`|string|Header name containing the credential.|
+|`mcp.endpoints[].policies.apiKey.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
+|`mcp.endpoints[].policies.apiKey.location.queryParameter`|object|Read the credential from a URL query parameter.|
+|`mcp.endpoints[].policies.apiKey.location.queryParameter.name`|string|Query parameter name containing the credential.|
+|`mcp.endpoints[].policies.apiKey.location.cookie`|object|Read the credential from a request cookie.|
+|`mcp.endpoints[].policies.apiKey.location.cookie.name`|string|Cookie name containing the credential.|
+|`mcp.endpoints[].policies.apiKey.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
+|`mcp.endpoints[].policies.extAuthz`|object|Authorize incoming requests by calling an external authorization service.|
+|`mcp.endpoints[].policies.extAuthz.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.grpc.metadata`|object|Metadata values to send to the authorization service, computed from CEL expressions.<br>Maps to the `metadata_context.filter_metadata` field in the request.<br>If unset, `envoy.filters.http.jwt_authn` is set when JWT auth is also used, for compatibility.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.http`|object|Call the authorization service using HTTP.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.http.path`|string|CEL expression that computes the authorization request path.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.http.redirect`|string|CEL expression that computes a redirect URL when authorization fails.<br>When the authorization service returns unauthorized, this redirects instead of returning the error directly.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.http.body`|string|CEL expression that computes the authorization request body.<br>Strings and bytes are used directly; other values are JSON-encoded.<br>If set, this replaces forwarding the incoming request body.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.http.includeResponseHeaders`|[]string|Authorization response headers to copy into the backend request.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.http.addRequestHeaders`|object|Headers to add to the authorization request using CEL expressions. Empty means all headers.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].protocol.http.metadata`|object|Metadata values to expose under the `extauthz` variable after authorization.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].failureMode`|object|Behavior when the authorization service is unavailable or returns an error.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].failureMode.denyWithStatus`|integer|Deny the request with the configured HTTP status code.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].includeRequestHeaders`|[]string|Request headers to send to the authorization service.<br>If unset, gRPC sends all request headers and HTTP sends only `Authorization`.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].includeRequestBody`|object|Options for sending the request body to the authorization service.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].includeRequestBody.maxRequestBytes`|integer|Maximum request body size to send to the authorization service. Defaults to 8192 bytes.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].includeRequestBody.allowPartialMessage`|boolean|Whether to send a partial body when the request exceeds `maxRequestBytes`.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].includeRequestBody.packAsBytes`|boolean|Whether to send the body as raw bytes for gRPC authorization checks.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].cache`|object|Cache authorization results using CEL expressions as the cache key.<br>Warning: the safety of this feature depends on the cache key accurately capturing the fields<br>the server operates on. For example, if you return a different result based on header A but only<br>cache header B, users may get incorrect cache hits.<br>The TTL is evaluated after the authorization response has been applied to the request.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
+|`mcp.endpoints[].policies.extAuthz.conditional[].cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
+|`mcp.endpoints[].policies.extAuthz.service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.extAuthz.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.extAuthz.host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
+|`mcp.endpoints[].policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
+|`mcp.endpoints[].policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
+|`mcp.endpoints[].policies.extAuthz.protocol.grpc.metadata`|object|Metadata values to send to the authorization service, computed from CEL expressions.<br>Maps to the `metadata_context.filter_metadata` field in the request.<br>If unset, `envoy.filters.http.jwt_authn` is set when JWT auth is also used, for compatibility.|
+|`mcp.endpoints[].policies.extAuthz.protocol.http`|object|Call the authorization service using HTTP.|
+|`mcp.endpoints[].policies.extAuthz.protocol.http.path`|string|CEL expression that computes the authorization request path.|
+|`mcp.endpoints[].policies.extAuthz.protocol.http.redirect`|string|CEL expression that computes a redirect URL when authorization fails.<br>When the authorization service returns unauthorized, this redirects instead of returning the error directly.|
+|`mcp.endpoints[].policies.extAuthz.protocol.http.body`|string|CEL expression that computes the authorization request body.<br>Strings and bytes are used directly; other values are JSON-encoded.<br>If set, this replaces forwarding the incoming request body.|
+|`mcp.endpoints[].policies.extAuthz.protocol.http.includeResponseHeaders`|[]string|Authorization response headers to copy into the backend request.|
+|`mcp.endpoints[].policies.extAuthz.protocol.http.addRequestHeaders`|object|Headers to add to the authorization request using CEL expressions. Empty means all headers.|
+|`mcp.endpoints[].policies.extAuthz.protocol.http.metadata`|object|Metadata values to expose under the `extauthz` variable after authorization.|
+|`mcp.endpoints[].policies.extAuthz.failureMode`|object|Behavior when the authorization service is unavailable or returns an error.|
+|`mcp.endpoints[].policies.extAuthz.failureMode.denyWithStatus`|integer|Deny the request with the configured HTTP status code.|
+|`mcp.endpoints[].policies.extAuthz.includeRequestHeaders`|[]string|Request headers to send to the authorization service.<br>If unset, gRPC sends all request headers and HTTP sends only `Authorization`.|
+|`mcp.endpoints[].policies.extAuthz.includeRequestBody`|object|Options for sending the request body to the authorization service.|
+|`mcp.endpoints[].policies.extAuthz.includeRequestBody.maxRequestBytes`|integer|Maximum request body size to send to the authorization service. Defaults to 8192 bytes.|
+|`mcp.endpoints[].policies.extAuthz.includeRequestBody.allowPartialMessage`|boolean|Whether to send a partial body when the request exceeds `maxRequestBytes`.|
+|`mcp.endpoints[].policies.extAuthz.includeRequestBody.packAsBytes`|boolean|Whether to send the body as raw bytes for gRPC authorization checks.|
+|`mcp.endpoints[].policies.extAuthz.cache`|object|Cache authorization results using CEL expressions as the cache key.<br>Warning: the safety of this feature depends on the cache key accurately capturing the fields<br>the server operates on. For example, if you return a different result based on header A but only<br>cache header B, users may get incorrect cache hits.<br>The TTL is evaluated after the authorization response has been applied to the request.|
+|`mcp.endpoints[].policies.extAuthz.cache.key`|[]string|CEL expressions that make up the cache key. Empty keys are accepted, but do not produce cache hits.|
+|`mcp.endpoints[].policies.extAuthz.cache.ttl`|string|CEL expression that returns how long cached results are reused.<br>Must return either a duration or timestamp.|
+|`mcp.endpoints[].policies.extAuthz.cache.maxEntries`|integer|Maximum number of results to keep in the cache.|
+|`mcp.endpoints[].policies.extProc`|object|Send request and response data to an external processing service.|
+|`mcp.endpoints[].policies.extProc.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`mcp.endpoints[].policies.extProc.conditional[].service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.extProc.conditional[].service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.extProc.conditional[].service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.extProc.conditional[].host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.extProc.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.extProc.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`mcp.endpoints[].policies.extProc.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.extProc.conditional[].failureMode`|enum|Behavior when the external processing service is unavailable or returns an error.<br>Possible values: `failClosed`, `failOpen`.|
+|`mcp.endpoints[].policies.extProc.conditional[].metadataContext`|object|Additional metadata to send to the external processing service.<br>Maps to the `metadata_context.filter_metadata` field in ProcessingRequest, and allows dynamic CEL expressions.|
+|`mcp.endpoints[].policies.extProc.conditional[].requestAttributes`|object|Maps to the request `attributes` field in ProcessingRequest, and allows dynamic CEL expressions.|
+|`mcp.endpoints[].policies.extProc.conditional[].responseAttributes`|object|Maps to the response `attributes` field in ProcessingRequest, and allows dynamic CEL expressions.|
+|`mcp.endpoints[].policies.extProc.conditional[].processingOptions`|object|Controls which request and response parts are sent to the external processing service.|
+|`mcp.endpoints[].policies.extProc.conditional[].processingOptions.requestBodyMode`|enum|How request bodies are sent to the external processing service.<br>Possible values: `none`, `buffered`, `bufferedPartial`, `fullDuplexStreamed`.|
+|`mcp.endpoints[].policies.extProc.conditional[].processingOptions.responseBodyMode`|enum|How response bodies are sent to the external processing service.<br>Possible values: `none`, `buffered`, `bufferedPartial`, `fullDuplexStreamed`.|
+|`mcp.endpoints[].policies.extProc.conditional[].processingOptions.requestHeaderMode`|enum|Whether request headers are sent to the external processing service.<br>Possible values: `send`, `skip`.|
+|`mcp.endpoints[].policies.extProc.conditional[].processingOptions.responseHeaderMode`|enum|Whether response headers are sent to the external processing service.<br>Possible values: `send`, `skip`.|
+|`mcp.endpoints[].policies.extProc.conditional[].processingOptions.requestTrailerMode`|enum|Whether request trailers are sent to the external processing service.<br>Possible values: `send`, `skip`.|
+|`mcp.endpoints[].policies.extProc.conditional[].processingOptions.responseTrailerMode`|enum|Whether response trailers are sent to the external processing service.<br>Possible values: `send`, `skip`.|
+|`mcp.endpoints[].policies.extProc.conditional[].processingOptions.allowModeOverride`|boolean|Whether the external processing service can change processing modes during a request.|
+|`mcp.endpoints[].policies.extProc.service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.extProc.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.extProc.service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.extProc.host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.extProc.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.extProc.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.extProc.failureMode`|enum|Behavior when the external processing service is unavailable or returns an error.<br>Possible values: `failClosed`, `failOpen`.|
+|`mcp.endpoints[].policies.extProc.metadataContext`|object|Additional metadata to send to the external processing service.<br>Maps to the `metadata_context.filter_metadata` field in ProcessingRequest, and allows dynamic CEL expressions.|
+|`mcp.endpoints[].policies.extProc.requestAttributes`|object|Maps to the request `attributes` field in ProcessingRequest, and allows dynamic CEL expressions.|
+|`mcp.endpoints[].policies.extProc.responseAttributes`|object|Maps to the response `attributes` field in ProcessingRequest, and allows dynamic CEL expressions.|
+|`mcp.endpoints[].policies.extProc.processingOptions`|object|Controls which request and response parts are sent to the external processing service.|
+|`mcp.endpoints[].policies.extProc.processingOptions.requestBodyMode`|enum|How request bodies are sent to the external processing service.<br>Possible values: `none`, `buffered`, `bufferedPartial`, `fullDuplexStreamed`.|
+|`mcp.endpoints[].policies.extProc.processingOptions.responseBodyMode`|enum|How response bodies are sent to the external processing service.<br>Possible values: `none`, `buffered`, `bufferedPartial`, `fullDuplexStreamed`.|
+|`mcp.endpoints[].policies.extProc.processingOptions.requestHeaderMode`|enum|Whether request headers are sent to the external processing service.<br>Possible values: `send`, `skip`.|
+|`mcp.endpoints[].policies.extProc.processingOptions.responseHeaderMode`|enum|Whether response headers are sent to the external processing service.<br>Possible values: `send`, `skip`.|
+|`mcp.endpoints[].policies.extProc.processingOptions.requestTrailerMode`|enum|Whether request trailers are sent to the external processing service.<br>Possible values: `send`, `skip`.|
+|`mcp.endpoints[].policies.extProc.processingOptions.responseTrailerMode`|enum|Whether response trailers are sent to the external processing service.<br>Possible values: `send`, `skip`.|
+|`mcp.endpoints[].policies.extProc.processingOptions.allowModeOverride`|boolean|Whether the external processing service can change processing modes during a request.|
+|`mcp.endpoints[].policies.substrateIngress`|object|Resolve Substrate actor hostnames for dynamic route backends on ingress.|
+|`mcp.endpoints[].policies.substrateIngress.service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.substrateIngress.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.substrateIngress.service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.substrateIngress.host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.substrateIngress.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.substrateIngress.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.substrateIngress.connectTargetPort`|integer|Port on the resumed worker pod's atunnel CONNECT listener. Defaults to 8443.|
+|`mcp.endpoints[].policies.substrateIngress.cacheTtl`|string|How long successful actor assignments are reused. Defaults to 5s; 0s disables reuse.|
+|`mcp.endpoints[].policies.substrateIngress.requestParking`|object|Bounded request parking while a suspended actor is waiting for worker capacity.|
+|`mcp.endpoints[].policies.substrateIngress.requestParking.budget`|string|Maximum time to wait for the actor to become routable.|
+|`mcp.endpoints[].policies.substrateIngress.requestParking.max`|integer|Maximum concurrent requests that may wait for actor resumption. Set to 0 to disable parking.|
+|`mcp.endpoints[].policies.substrateIngress.requestParking.retryInterval`|string|Initial delay between ResumeActor retries while parked.|
+|`mcp.endpoints[].policies.substrateIngress.requestParking.retryFactor`|number|Multiplier applied to the delay after each parked retry.|
+|`mcp.endpoints[].policies.substrateEgress`|object|Enforce the CONNECT-pinned effective Substrate egress policy.|
+|`mcp.endpoints[].policies.substrateEgress.service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.substrateEgress.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.substrateEgress.service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.substrateEgress.host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.substrateEgress.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.substrateEgress.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders`|[]object|Credential providers available to secret-backed egress effects, keyed by<br>the authority in an `ate-secret://` URI.|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].uriAuthority`|string|Exact credential URI authority handled by this provider, such as `kubernetes.io`.|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].target`|object|Backend that resolves credentials and policies used when connecting to it.<br>Exactly one of service, host, or backend may be set.|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].target.service`|object|Service reference. Service must be defined in the top level services list.|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].target.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].target.service.port`|integer|Port on the target Service to route to.|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].target.host`|string|Hostname or IP address|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].target.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].target.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`mcp.endpoints[].policies.substrateEgress.credentialProviders[].cacheTtl`|string|How long to reuse a fetched credential. Defaults to 5 minutes; `0s` disables caching.|
+|`mcp.endpoints[].policies.transformations`|object|Modify request and response headers, bodies, or metadata.|
+|`mcp.endpoints[].policies.transformations.conditional`|[]object|conditional policy entries. An entry without a condition must be the final fallback.|
+|`mcp.endpoints[].policies.transformations.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
+|`mcp.endpoints[].policies.transformations.conditional[].request`|object|Transform the request before it is forwarded.|
+|`mcp.endpoints[].policies.transformations.conditional[].request.add`|object|Headers to append using CEL expressions for values.|
+|`mcp.endpoints[].policies.transformations.conditional[].request.set`|object|Headers to set using CEL expressions for values.|
+|`mcp.endpoints[].policies.transformations.conditional[].request.remove`|[]string|Header names to remove.|
+|`mcp.endpoints[].policies.transformations.conditional[].request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
+|`mcp.endpoints[].policies.transformations.conditional[].request.body`|string|CEL expression that computes a replacement body.|
+|`mcp.endpoints[].policies.transformations.conditional[].request.metadata`|object|Metadata values to add using CEL expressions.|
+|`mcp.endpoints[].policies.transformations.conditional[].response`|object|Transform the response before it is returned.|
+|`mcp.endpoints[].policies.transformations.conditional[].response.add`|object|Headers to append using CEL expressions for values.|
+|`mcp.endpoints[].policies.transformations.conditional[].response.set`|object|Headers to set using CEL expressions for values.|
+|`mcp.endpoints[].policies.transformations.conditional[].response.remove`|[]string|Header names to remove.|
+|`mcp.endpoints[].policies.transformations.conditional[].response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
+|`mcp.endpoints[].policies.transformations.conditional[].response.body`|string|CEL expression that computes a replacement body.|
+|`mcp.endpoints[].policies.transformations.conditional[].response.metadata`|object|Metadata values to add using CEL expressions.|
+|`mcp.endpoints[].policies.transformations.request`|object|Transform the request before it is forwarded.|
+|`mcp.endpoints[].policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
+|`mcp.endpoints[].policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
+|`mcp.endpoints[].policies.transformations.request.remove`|[]string|Header names to remove.|
+|`mcp.endpoints[].policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
+|`mcp.endpoints[].policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
+|`mcp.endpoints[].policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
+|`mcp.endpoints[].policies.transformations.response`|object|Transform the response before it is returned.|
+|`mcp.endpoints[].policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
+|`mcp.endpoints[].policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
+|`mcp.endpoints[].policies.transformations.response.remove`|[]string|Header names to remove.|
+|`mcp.endpoints[].policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
+|`mcp.endpoints[].policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
+|`mcp.endpoints[].policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
+|`mcp.endpoints[].policies.csrf`|object|Handle CSRF protection by validating request origins against configured allowed origins.|
+|`mcp.endpoints[].policies.csrf.additionalOrigins`|[]string|Additional trusted origins allowed to send state-changing requests.|
+|`mcp.endpoints[].policies.buffer`|object|Buffer request and response bodies.|
+|`mcp.endpoints[].policies.buffer.request`|object|Buffer incoming request bodies before forwarding.|
+|`mcp.endpoints[].policies.buffer.request.maxBytes`|integer|Maximum body size to buffer in bytes.|
+|`mcp.endpoints[].policies.buffer.request.failureMode`|enum|Behavior when the body exceeds maxBytes: failClosed (reject) or failOpen (continue).<br>Possible values: `failClosed`, `failOpen`.|
+|`mcp.endpoints[].policies.buffer.response`|object|Buffer upstream response bodies before sending them to the client.|
+|`mcp.endpoints[].policies.buffer.response.maxBytes`|integer|Maximum body size to buffer in bytes.|
+|`mcp.endpoints[].policies.buffer.response.failureMode`|enum|Behavior when the body exceeds maxBytes: failClosed (reject) or failOpen (continue).<br>Possible values: `failClosed`, `failOpen`.|
+|`mcp.endpoints[].policies.compression`|object|Compress responses and decompress request bodies.|
+|`mcp.endpoints[].policies.compression.response`|object|Compression applied to responses sent to the client.|
+|`mcp.endpoints[].policies.compression.response.compress`|object|Compress response bodies sent to the client. Only textual content types with a known<br>length of at least 32 bytes are compressed, so streamed responses are sent as-is.<br>Responses that are already encoded, partial (`Content-Range`), or marked `no-transform`<br>are never compressed.|
+|`mcp.endpoints[].policies.compression.response.compress.algorithms`|[]enum|Algorithms that may be negotiated with the client's Accept-Encoding header. When the client<br>accepts several equally, the first listed wins. Defaults to gzip.<br>Possible values: `gzip`, `brotli`, `deflate`, `zstd`.|
+|`mcp.endpoints[].policies.compression.request`|object|Compression applied to requests received from the client.|
+|`mcp.endpoints[].policies.compression.request.decompress`|object|Decompress request bodies after authorization, before route-level body-aware policies run<br>and before forwarding. Gateway-phase policies observe the encoded body.|
+|`mcp.endpoints[].policies.compression.request.decompress.algorithms`|[]enum|Algorithms decoded from request bodies. Bodies using any other (or more than one)<br>encoding are forwarded untouched. Defaults to gzip.<br>Possible values: `gzip`, `brotli`, `deflate`, `zstd`.|
+|`mcp.endpoints[].policies.timeout`|object|Set request timeout limits.|
+|`mcp.endpoints[].policies.timeout.requestTimeout`|string|Maximum time allowed from the start of downstream request processing until response headers<br>are received. The response body is not included; use `responseIdleTimeout` to bound gaps<br>between body frames.|
+|`mcp.endpoints[].policies.timeout.backendRequestTimeout`|string|Maximum time allowed for the upstream backend request.|
+|`mcp.endpoints[].policies.timeout.responseIdleTimeout`|string|Maximum time to wait for a frame from the upstream response body.<br><br>Limits how long the gateway waits for more response data from the backend.<br>Time spent processing the response or waiting for the client to receive it does not count.<br><br>This complements the other two rather than overlapping them: both `requestTimeout` and<br>`backendRequestTimeout` stop applying once the response headers arrive, so neither places<br>any bound on how long the response body may take, and neither can distinguish a stalled<br>stream from a slow one.<br><br>The timeout is disabled when this field is unset or set to zero. It does not apply to<br>responses that switch protocols, so upgraded WebSocket and CONNECT tunnels are never<br>terminated by it.|
+|`mcp.endpoints[].policies.retry`|object|Retry matching failed upstream requests.|
+|`mcp.endpoints[].policies.retry.attempts`|integer|Maximum number of retries after the original request. `0` disables retries.|
+|`mcp.endpoints[].policies.retry.backoff`|string|Delay between retry attempts.|
+|`mcp.endpoints[].policies.retry.codes`|[]integer|HTTP response status codes that should be retried. Defaults to none.|
+|`mcp.endpoints[].policies.retry.precondition`|string|CEL expression evaluated against the request before any attempt; when `false`,<br>retries are disabled (only the initial attempt is made), e.g. `request.method == "GET"`.<br>Retrying requires buffering the request body in memory for replay, so this lets us skip<br>that cost when the request is known to be non-retriable (e.g. streaming or websockets).|
+|`mcp.endpoints[].policies.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
+|`mcp.endpoints[].policies.delay`|object|Inject artificial latency before forwarding requests.|
+|`mcp.endpoints[].policies.delay.duration`|string|Artificial latency injected before the request is forwarded to the backend. Either a duration<br>string such as `2s`, or a CEL expression evaluated against the request that returns a duration<br>(e.g. `duration("500ms")`) or a number interpreted as milliseconds (e.g.<br>`random() < 0.1 ? 500 : 0` for probabilistic delay, or `int(random() * 500)` for jitter). A<br>non-positive result injects no delay.|
 |`ui`|object|ui defines settings for how the UI and UI backend is exposed. By default, the UI is exposed only<br>on the admin interface (typically localhost:15000). This setting allows attaching to `gateways`<br>to serve externally, as well as attaching policies to UI traffic.<br>It is strongly recommended to utilize authentication (typically OIDC) when exposing the UI externally.|
 |`ui.gateways`|string|gateways attaches the UI and UI backend routes to named gateways. This can take the form of `<gateway-name>` or `<gateway-name>/<listener-name>` to attach to a specific listener within a gateway.<br>When omitted and a gateway named `default` exists, the UI routes attach to it.|
 |`ui.policies`|object|policies defines route-level policies for the UI and required UI API routes.|
@@ -6808,7 +7435,7 @@
 |`ui.policies.extAuthz.conditional[].host`|string|Hostname or IP address|
 |`ui.policies.extAuthz.conditional[].backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
 |`ui.policies.extAuthz.conditional[].condition`|string|condition must evaluate to true for this policy to execute. If unset, the policy is the fallback.|
-|`ui.policies.extAuthz.conditional[].policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`ui.policies.extAuthz.conditional[].policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`ui.policies.extAuthz.conditional[].protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`ui.policies.extAuthz.conditional[].protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`ui.policies.extAuthz.conditional[].protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -6836,7 +7463,7 @@
 |`ui.policies.extAuthz.service.port`|integer|Port on the target Service to route to.|
 |`ui.policies.extAuthz.host`|string|Hostname or IP address|
 |`ui.policies.extAuthz.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`ui.policies.extAuthz.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
+|`ui.policies.extAuthz.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`ui.policies.extAuthz.protocol`|object|Protocol used to call the authorization service. Use gRPC unless the service only supports HTTP.<br>Exactly one of grpc or http may be set.|
 |`ui.policies.extAuthz.protocol.grpc`|object|Call the authorization service using the gRPC authorization protocol.|
 |`ui.policies.extAuthz.protocol.grpc.context`|object|Static context values to send to the authorization service.<br>Maps to the `context_extensions` field in the request.|
@@ -6877,7 +7504,7 @@
 |`ui.policies.apiKey.keys`|[]object|API keys that are accepted by this policy.|
 |`ui.policies.apiKey.keys[].key`|string|API key value to accept.|
 |`ui.policies.apiKey.keys[].metadata`|any|Optional metadata attached to requests authenticated with this key.|
-|`ui.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
+|`ui.policies.apiKey.keys[].allowedModels`|[]string|Model patterns this key is allowed to access, matched against the model requested from the `llm` model router.<br>Omitted means no additional constraint; an empty list denies all models.<br>Only enforced on requests served by the `llm` model router; routes with an `ai` backend do not check it.<br>For a virtual model, the virtual model name is checked; the models it routes to are not.<br>Only the request's top-level model is checked; models used by provider server-side tools (such as the Anthropic advisor tool) are not.|
 |`ui.policies.apiKey.keys[].budgets`|[]object|Independent budgets charged after LLM responses. A request is not charged when its provider<br>does not report the usage or cost required by the budget unit.|
 |`ui.policies.apiKey.keys[].budgets[].name`|string|Stable name for this budget within its owning API key.|
 |`ui.policies.apiKey.keys[].budgets[].limit`|object|Maximum usage allowed during the window.|
@@ -6937,239 +7564,9 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<BackendPolicies>.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
 |`<BackendPolicies>.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
 |`<BackendPolicies>.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<BackendPolicies>.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<BackendPolicies>.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<BackendPolicies>.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<BackendPolicies>.backendAuth.key`|object||
-|`<BackendPolicies>.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<BackendPolicies>.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<BackendPolicies>.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<BackendPolicies>.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<BackendPolicies>.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendPolicies>.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendPolicies>.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendPolicies>.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<BackendPolicies>.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendPolicies>.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendPolicies>.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<BackendPolicies>.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<BackendPolicies>.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<BackendPolicies>.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<BackendPolicies>.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<BackendPolicies>.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<BackendPolicies>.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendPolicies>.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendPolicies>.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendPolicies>.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<BackendPolicies>.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendPolicies>.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendPolicies>.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<BackendPolicies>.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<BackendPolicies>.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<BackendPolicies>.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<BackendPolicies>.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<BackendPolicies>.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<BackendPolicies>.backendAuth.aws.accessKeyId`|string||
-|`<BackendPolicies>.backendAuth.aws.secretAccessKey`|string||
-|`<BackendPolicies>.backendAuth.aws.region`|string||
-|`<BackendPolicies>.backendAuth.aws.sessionToken`|string||
-|`<BackendPolicies>.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<BackendPolicies>.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<BackendPolicies>.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<BackendPolicies>.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<BackendPolicies>.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<BackendPolicies>.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<BackendPolicies>.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<BackendPolicies>.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<BackendPolicies>.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<BackendPolicies>.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<BackendPolicies>.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<BackendPolicies>.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<BackendPolicies>.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<BackendPolicies>.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<BackendPolicies>.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<BackendPolicies>.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<BackendPolicies>.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<BackendPolicies>.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<BackendPolicies>.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<BackendPolicies>.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<BackendPolicies>.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<BackendPolicies>.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<BackendPolicies>.backendAuth.jwtSign.claims.*`|any||
-|`<BackendPolicies>.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<BackendPolicies>.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<BackendPolicies>.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<BackendPolicies>.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<BackendPolicies>.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendPolicies>.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendPolicies>.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendPolicies>.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<BackendPolicies>.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendPolicies>.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<BackendPolicies>.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<BackendPolicies>.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<BackendPolicies>.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<BackendPolicies>.backendAuth.credentials`|[]object||
-|`<BackendPolicies>.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<BackendPolicies>.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<BackendPolicies>.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<BackendPolicies>.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendPolicies>.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendPolicies>.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendPolicies>.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<BackendPolicies>.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendPolicies>.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendPolicies>.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<BackendPolicies>.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<BackendPolicies>.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<BackendPolicies>.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<BackendPolicies>.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<BackendPolicies>.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<BackendPolicies>.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<BackendPolicies>.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
+|`<BackendPolicies>.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`<BackendPolicies>.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
+|`<BackendPolicies>.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
 |`<BackendPolicies>.http`|object|HTTP protocol settings for this backend.|
 |`<BackendPolicies>.http.version`|string|HTTP version to use when connecting to the backend.|
 |`<BackendPolicies>.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
@@ -7197,6 +7594,25 @@ These types are used by many fields. Fields of these types link here instead of 
 |-|-|-|
 |`<BackendAuth>.key`|object||
 |`<BackendAuth>.key.file`|string|Path to a file on disk to load the value from.|
+|`<BackendAuth>.credentials`|[]object||
+|`<BackendAuth>.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
+|`<BackendAuth>.credentials[].location.header`|object|Read the credential from an HTTP header.|
+|`<BackendAuth>.credentials[].location.header.name`|string|Header name containing the credential.|
+|`<BackendAuth>.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
+|`<BackendAuth>.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
+|`<BackendAuth>.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
+|`<BackendAuth>.credentials[].location.cookie`|object|Read the credential from a request cookie.|
+|`<BackendAuth>.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
+|`<BackendAuth>.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
+|`<BackendAuth>.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
+|`<BackendAuth>.credentials[].key.file`|string|Path to a file on disk to load the value from.|
+|`<BackendAuth>.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
+|`<BackendAuth>.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
+|`<BackendAuth>.credentials[].gcp.type`|enum|Possible values: `idToken`.|
+|`<BackendAuth>.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
+|`<BackendAuth>.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
+|`<BackendAuth>.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
+|`<BackendAuth>.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
 |`<BackendAuth>.passthrough`|object|Forward the validated incoming JWT to the backend.|
 |`<BackendAuth>.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
 |`<BackendAuth>.passthrough.location.header`|object|Read the credential from an HTTP header.|
@@ -7274,64 +7690,13 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<BackendAuth>.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
 |`<BackendAuth>.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
 |`<BackendAuth>.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendAuth>.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
+|`<BackendAuth>.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>A backend reference whose `host` URL may include a request path, such as `https://example.com/v1/route`.<br>Exactly one of service, host, or backend may be set.|
 |`<BackendAuth>.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
 |`<BackendAuth>.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
 |`<BackendAuth>.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
 |`<BackendAuth>.oauthTokenExchange.host`|string|Hostname or IP address|
 |`<BackendAuth>.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendAuth>.oauthTokenExchange.policies`|object|Backend policies used when connecting to the service.|
-|`<BackendAuth>.oauthTokenExchange.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<BackendAuth>.oauthTokenExchange.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<BackendAuth>.oauthTokenExchange.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations`|object|Modify request and response data for this backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<BackendAuth>.oauthTokenExchange.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<BackendAuth>.oauthTokenExchange.policies.backendAuth`|any|Authentication credentials sent to this backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.http`|object|HTTP protocol settings for this backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<BackendAuth>.oauthTokenExchange.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<BackendAuth>.oauthTokenExchange.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<BackendAuth>.oauthTokenExchange.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<BackendAuth>.oauthTokenExchange.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<BackendAuth>.oauthTokenExchange.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<BackendAuth>.oauthTokenExchange.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<BackendAuth>.oauthTokenExchange.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<BackendAuth>.oauthTokenExchange.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<BackendAuth>.oauthTokenExchange.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
 |`<BackendAuth>.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
 |`<BackendAuth>.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
 |`<BackendAuth>.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
@@ -7397,58 +7762,7 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<BackendAuth>.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
 |`<BackendAuth>.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
 |`<BackendAuth>.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies`|object|Backend policies used when connecting to the service.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations`|object|Modify request and response data for this backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendAuth`|any|Authentication credentials sent to this backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.http`|object|HTTP protocol settings for this backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<BackendAuth>.crossAppAccess.identityProvider.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<BackendAuth>.crossAppAccess.identityProvider.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
 |`<BackendAuth>.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
 |`<BackendAuth>.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
 |`<BackendAuth>.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
@@ -7472,58 +7786,7 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
 |`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
 |`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies`|object|Backend policies used when connecting to the service.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations`|object|Modify request and response data for this backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendAuth`|any|Authentication credentials sent to this backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.http`|object|HTTP protocol settings for this backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.policies`|[`<BackendPolicies>`](#backendpolicies)|Backend policies used when connecting to the service.|
 |`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
 |`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
 |`<BackendAuth>.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
@@ -7559,25 +7822,6 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<BackendAuth>.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
 |`<BackendAuth>.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
 |`<BackendAuth>.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<BackendAuth>.credentials`|[]object||
-|`<BackendAuth>.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<BackendAuth>.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<BackendAuth>.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<BackendAuth>.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<BackendAuth>.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<BackendAuth>.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<BackendAuth>.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<BackendAuth>.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<BackendAuth>.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<BackendAuth>.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<BackendAuth>.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<BackendAuth>.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<BackendAuth>.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<BackendAuth>.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<BackendAuth>.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<BackendAuth>.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<BackendAuth>.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<BackendAuth>.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
 
 ### `<Guardrails>`
 
@@ -7597,288 +7841,7 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<Guardrails>.request[].webhook.target.service.port`|integer|Port on the target Service to route to.|
 |`<Guardrails>.request[].webhook.target.host`|string|Hostname or IP address|
 |`<Guardrails>.request[].webhook.target.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].webhook.target.policies`|object|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].webhook.target.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.request[].webhook.target.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.request[].webhook.target.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.request[].webhook.target.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].webhook.target.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].webhook.target.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.request[].webhook.target.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key`|object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].webhook.target.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].webhook.target.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.request[].webhook.target.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.request[].webhook.target.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.request[].webhook.target.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.request[].webhook.target.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.request[].webhook.target.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.request[].webhook.target.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.request[].webhook.target.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.request[].webhook.target.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.request[].webhook.target.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.request[].webhook.target.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.request[].webhook.target.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.request[].webhook.target.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`<Guardrails>.request[].webhook.headers`|object|Headers to set on the webhook request, computed from CEL expressions.<br>Keys may be header names or the `:path`, `:method`, and `:authority` pseudo-headers;<br>setting `:path` replaces the default `/request` / `/response` path.<br>Expressions are evaluated against the original incoming request (like the<br>`transformation` policy), so `request.*` and `jwt.*` refer to the client's request.|
 |`<Guardrails>.request[].webhook.forwardHeaderMatches`|[]object|Incoming request headers to forward to the webhook.|
 |`<Guardrails>.request[].webhook.forwardHeaderMatches[].name`|string|HTTP header or pseudo-header name (such as `:method`) to match.|
@@ -7891,1152 +7854,33 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<Guardrails>.request[].openAIModeration.failureMode`|enum|Behavior when the provider is unreachable or returns an error.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
 |`<Guardrails>.request[].openAIModeration.model`|string|Moderation model to use. Defaults to `omni-moderation-latest`.|
 |`<Guardrails>.request[].openAIModeration.action`|enum|Whether to reject flagged content or only observe it.<br>Defaults to `reject` (enforce).<br>Possible values: `reject`, `audit`.|
-|`<Guardrails>.request[].openAIModeration.policies`|object|Backend policies used when calling the moderation provider.|
-|`<Guardrails>.request[].openAIModeration.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.request[].openAIModeration.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.request[].openAIModeration.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.request[].openAIModeration.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].openAIModeration.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key`|object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].openAIModeration.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].openAIModeration.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.request[].openAIModeration.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.request[].openAIModeration.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.request[].openAIModeration.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.request[].openAIModeration.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.request[].openAIModeration.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.request[].openAIModeration.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.request[].openAIModeration.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.request[].openAIModeration.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.request[].openAIModeration.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.request[].openAIModeration.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.request[].openAIModeration.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.request[].openAIModeration.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when calling the moderation provider.|
 |`<Guardrails>.request[].bedrockGuardrails`|object|Use AWS Bedrock Guardrails to evaluate the prompt.<br>Configuration for AWS Bedrock Guardrails integration.|
 |`<Guardrails>.request[].bedrockGuardrails.failureMode`|enum|Behavior when the provider is unreachable or returns an error.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
 |`<Guardrails>.request[].bedrockGuardrails.guardrailIdentifier`|string|The unique identifier of the guardrail|
 |`<Guardrails>.request[].bedrockGuardrails.guardrailVersion`|string|The version of the guardrail|
 |`<Guardrails>.request[].bedrockGuardrails.region`|string|AWS region where the guardrail is deployed|
 |`<Guardrails>.request[].bedrockGuardrails.action`|enum|Whether to enforce the guardrail's verdict or only observe it.<br><br>`reject` (the default) enforces the guardrail: a `BLOCKED` assessment<br>rejects the request/response and an `ANONYMIZED` assessment masks the<br>matched content, exactly as before.<br><br>`audit` records successful assessments without enforcing their verdict.<br>`audit` guarantees non-enforcement gateway-side even when the AWS resource<br>is configured to `BLOCK`/`ANONYMIZE`.<br>Possible values: `reject`, `audit`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies`|object|Backend policies for AWS authentication (optional, defaults to implicit AWS auth)|
-|`<Guardrails>.request[].bedrockGuardrails.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key`|object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.request[].bedrockGuardrails.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.request[].bedrockGuardrails.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies for AWS authentication (optional, defaults to implicit AWS auth)|
 |`<Guardrails>.request[].googleModelArmor`|object|Use Google Model Armor to evaluate the prompt.<br>Configuration for Google Cloud Model Armor integration.|
 |`<Guardrails>.request[].googleModelArmor.failureMode`|enum|Behavior when the provider is unreachable or returns an error.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
 |`<Guardrails>.request[].googleModelArmor.templateId`|string|The template ID for the Model Armor configuration|
 |`<Guardrails>.request[].googleModelArmor.projectId`|string|The GCP project ID|
 |`<Guardrails>.request[].googleModelArmor.location`|string|The GCP region (default: us-central1)|
 |`<Guardrails>.request[].googleModelArmor.action`|enum|Whether to reject flagged content or only observe it.<br>Defaults to `reject` (enforce).<br>Possible values: `reject`, `audit`.|
-|`<Guardrails>.request[].googleModelArmor.policies`|object|Backend policies for GCP authentication (optional, defaults to implicit GCP auth)|
-|`<Guardrails>.request[].googleModelArmor.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.request[].googleModelArmor.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.request[].googleModelArmor.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].googleModelArmor.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key`|object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].googleModelArmor.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.request[].googleModelArmor.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.request[].googleModelArmor.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.request[].googleModelArmor.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.request[].googleModelArmor.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.request[].googleModelArmor.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.request[].googleModelArmor.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.request[].googleModelArmor.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.request[].googleModelArmor.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.request[].googleModelArmor.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies for GCP authentication (optional, defaults to implicit GCP auth)|
 |`<Guardrails>.request[].azureContentSafety`|object|Use Azure Content Safety to evaluate the prompt.<br>Configuration for Azure Content Safety integration.<br><br>Uses the Azure AI Content Safety APIs to detect harmful content<br>and jailbreak attempts. The endpoint and authentication are shared<br>across all enabled features.|
 |`<Guardrails>.request[].azureContentSafety.failureMode`|enum|Behavior when the provider is unreachable or returns an error.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
 |`<Guardrails>.request[].azureContentSafety.endpoint`|string|The Azure Content Safety endpoint hostname (e.g., "<resource-name>.cognitiveservices.azure.com")|
 |`<Guardrails>.request[].azureContentSafety.action`|enum|Whether to reject flagged content or only observe it.<br>Defaults to `reject` (enforce).<br>Possible values: `reject`, `audit`.|
-|`<Guardrails>.request[].azureContentSafety.policies`|object|Backend policies for Azure authentication (optional, defaults to implicit Azure auth)|
-|`<Guardrails>.request[].azureContentSafety.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.request[].azureContentSafety.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.request[].azureContentSafety.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.request[].azureContentSafety.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key`|object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.request[].azureContentSafety.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.request[].azureContentSafety.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.request[].azureContentSafety.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.request[].azureContentSafety.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.request[].azureContentSafety.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.request[].azureContentSafety.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.request[].azureContentSafety.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.request[].azureContentSafety.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.request[].azureContentSafety.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.request[].azureContentSafety.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies for Azure authentication (optional, defaults to implicit Azure auth).<br>Key auth without a location uses the `Ocp-Apim-Subscription-Key` header.|
 |`<Guardrails>.request[].azureContentSafety.analyzeText`|object|Analyze Text configuration for detecting harmful content categories<br>(Hate, SelfHarm, Sexual, Violence) and blocklist matches.|
 |`<Guardrails>.request[].azureContentSafety.analyzeText.severityThreshold`|integer|Severity threshold (0-6 for FourSeverityLevels). Content at or above this level is blocked. Default: 2.|
+|`<Guardrails>.request[].azureContentSafety.analyzeText.categoryThresholds`|object|Per-category thresholds; omitted categories are never blocked.<br>Mutually exclusive with `severityThreshold`.|
+|`<Guardrails>.request[].azureContentSafety.analyzeText.categoryThresholds.hate`|integer|Hate category threshold. Content at or above this level is blocked.|
+|`<Guardrails>.request[].azureContentSafety.analyzeText.categoryThresholds.selfHarm`|integer|SelfHarm category threshold. Content at or above this level is blocked.|
+|`<Guardrails>.request[].azureContentSafety.analyzeText.categoryThresholds.sexual`|integer|Sexual category threshold. Content at or above this level is blocked.|
+|`<Guardrails>.request[].azureContentSafety.analyzeText.categoryThresholds.violence`|integer|Violence category threshold. Content at or above this level is blocked.|
 |`<Guardrails>.request[].azureContentSafety.analyzeText.apiVersion`|string|API version to use (default: "2024-09-01")|
 |`<Guardrails>.request[].azureContentSafety.analyzeText.blocklistNames`|[]string|Blocklist names to check against|
 |`<Guardrails>.request[].azureContentSafety.analyzeText.haltOnBlocklistHit`|boolean|When true, further analysis stops if a blocklist is hit|
@@ -9063,288 +7907,7 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<Guardrails>.response[].webhook.target.service.port`|integer|Port on the target Service to route to.|
 |`<Guardrails>.response[].webhook.target.host`|string|Hostname or IP address|
 |`<Guardrails>.response[].webhook.target.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].webhook.target.policies`|object|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].webhook.target.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.response[].webhook.target.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.response[].webhook.target.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.response[].webhook.target.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].webhook.target.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.response[].webhook.target.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.response[].webhook.target.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key`|object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].webhook.target.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.response[].webhook.target.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.response[].webhook.target.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.response[].webhook.target.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.response[].webhook.target.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.response[].webhook.target.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.response[].webhook.target.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.response[].webhook.target.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.response[].webhook.target.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.response[].webhook.target.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.response[].webhook.target.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.response[].webhook.target.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.response[].webhook.target.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.response[].webhook.target.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies used when connecting to the service.|
 |`<Guardrails>.response[].webhook.headers`|object|Headers to set on the webhook request, computed from CEL expressions.<br>Keys may be header names or the `:path`, `:method`, and `:authority` pseudo-headers;<br>setting `:path` replaces the default `/request` / `/response` path.<br>Expressions are evaluated against the original incoming request (like the<br>`transformation` policy), so `request.*` and `jwt.*` refer to the client's request.|
 |`<Guardrails>.response[].webhook.forwardHeaderMatches`|[]object|Incoming request headers to forward to the webhook.|
 |`<Guardrails>.response[].webhook.forwardHeaderMatches[].name`|string|HTTP header or pseudo-header name (such as `:method`) to match.|
@@ -9359,864 +7922,26 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<Guardrails>.response[].bedrockGuardrails.guardrailVersion`|string|The version of the guardrail|
 |`<Guardrails>.response[].bedrockGuardrails.region`|string|AWS region where the guardrail is deployed|
 |`<Guardrails>.response[].bedrockGuardrails.action`|enum|Whether to enforce the guardrail's verdict or only observe it.<br><br>`reject` (the default) enforces the guardrail: a `BLOCKED` assessment<br>rejects the request/response and an `ANONYMIZED` assessment masks the<br>matched content, exactly as before.<br><br>`audit` records successful assessments without enforcing their verdict.<br>`audit` guarantees non-enforcement gateway-side even when the AWS resource<br>is configured to `BLOCK`/`ANONYMIZE`.<br>Possible values: `reject`, `audit`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies`|object|Backend policies for AWS authentication (optional, defaults to implicit AWS auth)|
-|`<Guardrails>.response[].bedrockGuardrails.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key`|object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.response[].bedrockGuardrails.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.response[].bedrockGuardrails.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies for AWS authentication (optional, defaults to implicit AWS auth)|
 |`<Guardrails>.response[].googleModelArmor`|object|Use Google Model Armor to evaluate the response.<br>Configuration for Google Cloud Model Armor integration.|
 |`<Guardrails>.response[].googleModelArmor.failureMode`|enum|Behavior when the provider is unreachable or returns an error.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
 |`<Guardrails>.response[].googleModelArmor.templateId`|string|The template ID for the Model Armor configuration|
 |`<Guardrails>.response[].googleModelArmor.projectId`|string|The GCP project ID|
 |`<Guardrails>.response[].googleModelArmor.location`|string|The GCP region (default: us-central1)|
 |`<Guardrails>.response[].googleModelArmor.action`|enum|Whether to reject flagged content or only observe it.<br>Defaults to `reject` (enforce).<br>Possible values: `reject`, `audit`.|
-|`<Guardrails>.response[].googleModelArmor.policies`|object|Backend policies for GCP authentication (optional, defaults to implicit GCP auth)|
-|`<Guardrails>.response[].googleModelArmor.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.response[].googleModelArmor.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.response[].googleModelArmor.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.response[].googleModelArmor.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key`|object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.response[].googleModelArmor.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.response[].googleModelArmor.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.response[].googleModelArmor.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.response[].googleModelArmor.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.response[].googleModelArmor.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.response[].googleModelArmor.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.response[].googleModelArmor.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.response[].googleModelArmor.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.response[].googleModelArmor.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.response[].googleModelArmor.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies for GCP authentication (optional, defaults to implicit GCP auth)|
 |`<Guardrails>.response[].azureContentSafety`|object|Use Azure Content Safety to evaluate the response.<br>Configuration for Azure Content Safety integration.<br><br>Uses the Azure AI Content Safety APIs to detect harmful content<br>and jailbreak attempts. The endpoint and authentication are shared<br>across all enabled features.|
 |`<Guardrails>.response[].azureContentSafety.failureMode`|enum|Behavior when the provider is unreachable or returns an error.<br>Defaults to `failClosed`.<br>Possible values: `failClosed`, `failOpen`.|
 |`<Guardrails>.response[].azureContentSafety.endpoint`|string|The Azure Content Safety endpoint hostname (e.g., "<resource-name>.cognitiveservices.azure.com")|
 |`<Guardrails>.response[].azureContentSafety.action`|enum|Whether to reject flagged content or only observe it.<br>Defaults to `reject` (enforce).<br>Possible values: `reject`, `audit`.|
-|`<Guardrails>.response[].azureContentSafety.policies`|object|Backend policies for Azure authentication (optional, defaults to implicit Azure auth)|
-|`<Guardrails>.response[].azureContentSafety.policies.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
-|`<Guardrails>.response[].azureContentSafety.policies.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
-|`<Guardrails>.response[].azureContentSafety.policies.requestHeaderModifier.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations`|object|Modify request and response data for this backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.request`|object|Transform the request before it is forwarded.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.request.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.request.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.request.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.request.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.response`|object|Transform the response before it is returned.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.response.add`|object|Headers to append using CEL expressions for values.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.response.set`|object|Headers to set using CEL expressions for values.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.response.remove`|[]string|Header names to remove.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.response.body`|string|CEL expression that computes a replacement body.|
-|`<Guardrails>.response[].azureContentSafety.policies.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS`|object|TLS settings used when connecting to this backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.cert`|string|Client certificate file to present to the backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.key`|string|Private key file for the client certificate.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Pin specific upstream SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`);<br>If `subjectAltNames` is omitted, any SVID chaining to the SPIFFE trust bundle is accepted|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth`|object|Authentication credentials sent to this backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key`|object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough`|object|Forward the validated incoming JWT to the backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location`|object|Where to place the forwarded credential in the backend request.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.passthrough.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key`|object|Send a configured secret value, or a value computed from the request, to the backend.<br>Exactly one of `value` or `expression` must be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.value`|object|Secret value to send to the backend. File references are watched, so<br>rotating the file reloads it without a restart.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.value.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.expression`|string|CEL expression evaluated against the request to produce the value to send.<br>If it fails or does not return a string, the target location is cleared instead.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location`|object|Where to place the secret in the backend request.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.key.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.gcp`|object|Authenticate to Google Cloud services.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws`|object|Sign backend requests with AWS credentials.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.accessKeyId`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.secretAccessKey`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.region`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.sessionToken`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.serviceName`|string|AWS SigV4 signing service name (for example, "bedrock", "bedrock-agentcore", or "execute-api").|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.region`|string|AWS SigV4 signing region (for example, "us-east-1"). If unset, typed AWS<br>backends may provide this automatically; otherwise the ambient AWS region<br>is used.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole`|object|Optional AWS STS role to assume before signing requests.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole.roleArn`|string|AWS IAM role ARN to assume.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole.sessionName`|string|Custom session name (RoleSessionName) for CloudTrail and Cost & Usage Report<br>attribution. Either a static string or `{expression: ...}` with a CEL<br>expression evaluated against each request. Max 64 chars, matching<br>`[\w+=,.@-]`. If unset, the AWS SDK generates a random session name.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole.sessionName.expression`|string|CEL expression evaluated against each request to produce the session<br>name, for example `jwt.sub` or `request.headers["x-team"]`. If the<br>expression does not produce a valid session name at request time, the<br>request is rejected.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole.tags`|[]object|Session tags passed to STS AssumeRole for cost attribution. Once activated as<br>cost allocation tags, each tag surfaces in the AWS Cost & Usage Report under<br>`resourceTags/user:TagKey`. A tag value is either static (`value`) or a CEL<br>expression evaluated against each request (`expression`).|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole.tags[].key`|string|Tag key.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole.tags[].value`|string|Static tag value.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole.tags[].expression`|string|CEL expression evaluated against each request to produce the tag value, for<br>example `jwt.sub` or `request.headers["x-app"]`. If the expression does not<br>produce a valid tag value at request time, the request is rejected.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.aws.assumeRole.externalId`|string|Set when the role's trust policy requires `sts:ExternalId`. 2-1224 chars,<br>matching `[\w+=,.@:/-]`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure`|object|Authenticate to Azure services.<br>Exactly one of explicitConfig, developerImplicit, or implicit may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig`|object|Use explicit Azure credentials<br>Exactly one of clientSecret, managedIdentity, or workloadIdentity may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.clientSecret`|object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.clientSecret.tenant_id`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.clientSecret.client_id`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.clientSecret.client_secret`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity`|object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity`|object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.clientId`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.objectId`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.managedIdentity.userAssignedIdentity.resourceId`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.explicitConfig.workloadIdentity`|object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.developerImplicit`|object|Use implicit Azure auth. Note that this is for developer use-cases only!|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.implicit`|object|Automatically detect authentication method based on environment.<br>Uses Workload Identity on K8s, Managed Identity on Azure VMs, or Developer Tools locally.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.azure.scopes`|[]string|Scopes requested for the Azure access token. When unset, the scope is<br>inferred from the backend hostname.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign`|object|Sign a short-lived JWT with a private key on each request.<br>Signs a short-lived JWT with a private key on each request and sends it to<br>the backend. For upstreams that require per-request keypair JWTs (e.g. the<br>Snowflake SQL API) rather than a static credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.alg`|enum|JWS signing algorithm. Defaults to RS256.<br>Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.kid`|string|Optional JWS key ID header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.claims`|object|Static claims added to every token (e.g. iss, sub, aud). Values may be<br>any JSON value (e.g. a string, number, bool, or array). `iat`, `exp`,<br>and `nbf` are reserved for the signer and cannot be configured here.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.claims.*`|any||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.ttl`|string|Token lifetime used for `exp`. Defaults to 300s.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location`|object|Where the signed token is written. Defaults to the Authorization<br>header with a `Bearer ` prefix.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.jwtSign.location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange`|object|Use OAuth token exchange flows to obtain a backend access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.grantType`|enum|Selects which RFC the request follows; defaults to token exchange (RFC 8693).<br>Possible values: `tokenExchange`, `jwtBearer`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken`|object|Where the subject token is read from, and its token type. Defaults to the<br>Authorization Bearer header with token type access_token.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source`|object|Where the token is read from in the incoming request. The CEL `expression`<br>source is permitted (extraction only).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.subjectToken.tokenType`|string|RFC 8693 token type URN; when omitted defaults to access_token|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken`|object|RFC 8693 delegation actor token. Token-exchange grant only.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source`|object|Where the actor token is read from in the incoming request. The CEL<br>`expression` source is permitted (extraction only). Unlike subject tokens,<br>actor tokens have no default source.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.tokenType`|string|RFC 8693 actor token type URN; when omitted defaults to access_token and is still sent|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.actorToken.enforceMayAct`|boolean|Enforce that the subject's `may_act` claim authorizes the actor before exchanging.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.audiences`|[]string|`audience` parameters naming the target services at the authorization server.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.scopes`|[]string|`scope` values for the requested token, sent space-delimited.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.resources`|[]string|`resource` parameters with the target service URIs.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.requestedTokenType`|string|`requested_token_type` parameter. When unset it is omitted from the request<br>(RFC 8693 makes it optional). Some providers (e.g. Auth0 custom token exchange)<br>reject an explicit access_token value paired with a custom `subject_token_type`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth`|object|Client authentication used when calling the token endpoint.<br>When unset, no client authentication fields are sent.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.kid`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.additionalParams`|object|Extra form parameters appended to the token request.<br>Values are CEL expressions evaluated against the incoming request.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation`|object|Where to place the exchanged token in the backend request. Defaults to the<br>Authorization header with a "Bearer " prefix. The CEL `expression` source is<br>not valid here (it cannot insert).<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.authorizationLocation.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.oauthTokenExchange.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess`|object|Use Cross App Access (Identity Assertion / ID-JAG) to obtain a backend access token.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider`|object|The user's IdP authorization server, used for the RFC 8693 token exchange.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.kid`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.identityProvider.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer`|object|The resource authorization server, which exchanges the ID-JAG for an access token.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.policies`|any|Backend policies used when connecting to the service.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.path`|string|Token endpoint path on the backend; defaults to "/".|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth`|object|Client authentication used when calling the token endpoint.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientId`|string|`client_id` parameter identifying the gateway at the authorization server.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretBasic`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `clientSecretPost`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey`|object|PEM-encoded private signing key (RSA or EC, matching `alg`).|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.signingKey.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate`|object|PEM-encoded X.509 certificate chain, leaf first. The leaf public key must<br>correspond to `signing_key` for token endpoints to validate assertions.<br>A mismatch or comparison failure is logged and does not prevent loading.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificate.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.certificateHeader`|enum|JWS certificate header emitted from `certificate`. Required when `certificate` is set.<br>Possible values: `x5c`, `x5t#S256`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.alg`|enum|Possible values: `RS256`, `RS384`, `RS512`, `PS256`, `ES256`, `ES384`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.kid`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.assertionAudience`|string||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.method`|enum|Possible values: `privateKeyJwt`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resourceAuthorizationServer.clientAuth.clientSecret`|object|OAuth 2.0 client secret sent via HTTP Basic auth to the authorization server.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.audience`|string|Identifier of the resource authorization server. The issued ID-JAG is bound to this audience.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.resources`|[]string|`resource` parameters naming the protected resource APIs.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.scopes`|[]string|`scope` values requested when obtaining the ID-JAG from the identity provider, sent<br>space-delimited.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.accessTokenScopes`|[]string|`scope` values requested when exchanging the ID-JAG for an access token. When unset,<br>inherits `scopes`. When empty, omits `scope`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken`|object|Subject token sent to the identity provider. Defaults to an OpenID Connect ID token read<br>from the Authorization Bearer header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source`|object|Where to read the subject token. Defaults to the Authorization Bearer header.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.source.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.subjectToken.tokenType`|string|RFC 8693 subject token type URI. Defaults to an OpenID Connect ID token.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.cache`|object|Response cache configuration. Defaults to an in-memory cache with 8192 entries and a 300s<br>TTL when the token endpoint omits `expires_in`. Set `maxEntries` to 0 to disable.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.cache.maxEntries`|integer|Maximum number of token exchange responses to keep in the cache. Set to 0 to disable.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.crossAppAccess.cache.defaultTtl`|string|TTL used when the token endpoint omits `expires_in`. Defaults to 300s.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials`|[]object||
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location`|object|Where the credential is inserted on the backend request.<br>Exactly one of header, queryParameter, cookie, or expression may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location.header`|object|Read the credential from an HTTP header.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location.header.name`|string|Header name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location.header.prefix`|string|Prefix to remove from the header value before validation, such as `Bearer ` or `Basic `.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location.queryParameter`|object|Read the credential from a URL query parameter.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location.queryParameter.name`|string|Query parameter name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location.cookie`|object|Read the credential from a request cookie.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location.cookie.name`|string|Cookie name containing the credential.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].location.expression`|string|Read the credential from a CEL expression evaluated against the incoming request.<br>CEL expression that returns the credential string. This location can extract credentials but cannot insert them.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].key`|object|Credential value. Exactly one of `key`, `expression`, or `gcp` must be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].key.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].expression`|string|CEL expression evaluated against the request to produce the credential value.<br>If it fails or does not return a string, the credential location is cleared instead.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].gcp`|object|Fetch a Google Cloud access or ID token.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `idToken`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].gcp.audience`|string|Audience for the token. If not set, the destination host will be used.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].gcp.credential`|object|ADC-compatible Google credential JSON. If not set, ambient credentials are used.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].gcp.credential.file`|string|Path to a file on disk to load the value from.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendAuth.credentials[].gcp.type`|enum|Possible values: `accessToken`.|
-|`<Guardrails>.response[].azureContentSafety.policies.http`|object|HTTP protocol settings for this backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.http.version`|string|HTTP version to use when connecting to the backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
-|`<Guardrails>.response[].azureContentSafety.policies.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
-|`<Guardrails>.response[].azureContentSafety.policies.tcp`|object|TCP protocol settings for this backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
-|`<Guardrails>.response[].azureContentSafety.policies.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
-|`<Guardrails>.response[].azureContentSafety.policies.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
-|`<Guardrails>.response[].azureContentSafety.policies.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
-|`<Guardrails>.response[].azureContentSafety.policies.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
-|`<Guardrails>.response[].azureContentSafety.policies.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel.proxy.host`|string|Hostname or IP address|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
-|`<Guardrails>.response[].azureContentSafety.policies.backendTunnel.policies`|any|Policies to connect to the proxy backend|
+|`<Guardrails>.response[].azureContentSafety.policies`|[`<CalloutBackendPolicies>`](#calloutbackendpolicies)|Backend policies for Azure authentication (optional, defaults to implicit Azure auth).<br>Key auth without a location uses the `Ocp-Apim-Subscription-Key` header.|
 |`<Guardrails>.response[].azureContentSafety.analyzeText`|object|Analyze Text configuration for detecting harmful content categories<br>(Hate, SelfHarm, Sexual, Violence) and blocklist matches.|
 |`<Guardrails>.response[].azureContentSafety.analyzeText.severityThreshold`|integer|Severity threshold (0-6 for FourSeverityLevels). Content at or above this level is blocked. Default: 2.|
+|`<Guardrails>.response[].azureContentSafety.analyzeText.categoryThresholds`|object|Per-category thresholds; omitted categories are never blocked.<br>Mutually exclusive with `severityThreshold`.|
+|`<Guardrails>.response[].azureContentSafety.analyzeText.categoryThresholds.hate`|integer|Hate category threshold. Content at or above this level is blocked.|
+|`<Guardrails>.response[].azureContentSafety.analyzeText.categoryThresholds.selfHarm`|integer|SelfHarm category threshold. Content at or above this level is blocked.|
+|`<Guardrails>.response[].azureContentSafety.analyzeText.categoryThresholds.sexual`|integer|Sexual category threshold. Content at or above this level is blocked.|
+|`<Guardrails>.response[].azureContentSafety.analyzeText.categoryThresholds.violence`|integer|Violence category threshold. Content at or above this level is blocked.|
 |`<Guardrails>.response[].azureContentSafety.analyzeText.apiVersion`|string|API version to use (default: "2024-09-01")|
 |`<Guardrails>.response[].azureContentSafety.analyzeText.blocklistNames`|[]string|Blocklist names to check against|
 |`<Guardrails>.response[].azureContentSafety.analyzeText.haltOnBlocklistHit`|boolean|When true, further analysis stops if a blocklist is hit|
@@ -10230,3 +7955,87 @@ These types are used by many fields. Fields of these types link here instead of 
 |`<Guardrails>.response[].rejection.headers.set`|object|Headers to set, replacing any existing values.|
 |`<Guardrails>.response[].rejection.headers.remove`|[]string|Header names to remove.|
 |`<Guardrails>.response[].scope`|[]enum|Which parts of the response this guard inspects.<br>Possible values: `systemPrompt`, `messages`, `toolOutput`, `toolInput`.|
+
+### `<CalloutBackendPolicies>`
+
+|Field|Type|Description|
+|-|-|-|
+|`<CalloutBackendPolicies>.requestHeaderModifier`|object|Modify request headers before forwarding to this backend.|
+|`<CalloutBackendPolicies>.requestHeaderModifier.add`|object|Headers to append without replacing existing values.|
+|`<CalloutBackendPolicies>.requestHeaderModifier.set`|object|Headers to set, replacing any existing values.|
+|`<CalloutBackendPolicies>.requestHeaderModifier.remove`|[]string|Header names to remove.|
+|`<CalloutBackendPolicies>.transformations`|object|Modify request and response data for this backend.|
+|`<CalloutBackendPolicies>.transformations.request`|object|Transform the request before it is forwarded.|
+|`<CalloutBackendPolicies>.transformations.request.add`|object|Headers to append using CEL expressions for values.|
+|`<CalloutBackendPolicies>.transformations.request.set`|object|Headers to set using CEL expressions for values.|
+|`<CalloutBackendPolicies>.transformations.request.remove`|[]string|Header names to remove.|
+|`<CalloutBackendPolicies>.transformations.request.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
+|`<CalloutBackendPolicies>.transformations.request.body`|string|CEL expression that computes a replacement body.|
+|`<CalloutBackendPolicies>.transformations.request.metadata`|object|Metadata values to add using CEL expressions.|
+|`<CalloutBackendPolicies>.transformations.response`|object|Transform the response before it is returned.|
+|`<CalloutBackendPolicies>.transformations.response.add`|object|Headers to append using CEL expressions for values.|
+|`<CalloutBackendPolicies>.transformations.response.set`|object|Headers to set using CEL expressions for values.|
+|`<CalloutBackendPolicies>.transformations.response.remove`|[]string|Header names to remove.|
+|`<CalloutBackendPolicies>.transformations.response.replace`|string|CEL expression that computes the full set of headers, replacing all existing headers.<br>The expression must evaluate to a map of header name to value (a string, or a list of<br>strings for a repeated header). Pseudo-headers (`:method`, `:path`, etc.) are ignored;<br>set those explicitly with `set`/`add`. `replace` is applied before `add`/`set`/`remove`,<br>so those still operate on top of the replaced headers.|
+|`<CalloutBackendPolicies>.transformations.response.body`|string|CEL expression that computes a replacement body.|
+|`<CalloutBackendPolicies>.transformations.response.metadata`|object|Metadata values to add using CEL expressions.|
+|`<CalloutBackendPolicies>.backendTLS`|object|TLS settings used when connecting to this backend.|
+|`<CalloutBackendPolicies>.backendTLS.cert`|string|Client certificate file to present to the backend.|
+|`<CalloutBackendPolicies>.backendTLS.key`|string|Private key file for the client certificate.|
+|`<CalloutBackendPolicies>.backendTLS.root`|string|Root certificate bundle used to verify the backend certificate.|
+|`<CalloutBackendPolicies>.backendTLS.hostname`|string|Server name to use for TLS verification and SNI.|
+|`<CalloutBackendPolicies>.backendTLS.insecure`|boolean|Skip certificate trust verification for the backend connection.|
+|`<CalloutBackendPolicies>.backendTLS.insecureHost`|boolean|Skip hostname verification for the backend certificate.|
+|`<CalloutBackendPolicies>.backendTLS.alpn`|[]string|ALPN protocols to offer to the backend.|
+|`<CalloutBackendPolicies>.backendTLS.subjectAltNames`|[]string|Additional subject alternative names accepted for the backend certificate.|
+|`<CalloutBackendPolicies>.backendTLS.keyExchangeGroups`|[]enum|Key exchange groups allowed for negotiating TLS.<br>Possible values: `X25519`, `P-256`, `P-384`, `X25519_MLKEM768`, `MLKEM1024`.|
+|`<CalloutBackendPolicies>.backendTLS.spiffe`|object|Get the gateway's client identity and trust roots from the SPIFFE Workload API.<br>Mutually exclusive with `cert`/`key`/`root`/`insecure`/`insecureHost`.<br>Verify upstream DNS names or SPIFFE IDs via `subjectAltNames` (e.g. `spiffe://td/ns/foo/sa/bar`).<br>Only SPIFFE IDs select additional trust domains' Workload API bundles; DNS names do not.<br>The backend must match one of the listed SANs. If `subjectAltNames` is omitted, any SVID<br>from the gateway's local trust domain is accepted.|
+|`<CalloutBackendPolicies>.backendAuth`|[`<BackendAuth>`](#backendauth)|Authentication credentials sent to this backend.|
+|`<CalloutBackendPolicies>.http`|object|HTTP protocol settings for this backend.|
+|`<CalloutBackendPolicies>.http.version`|string|HTTP version to use when connecting to the backend.|
+|`<CalloutBackendPolicies>.http.requestTimeout`|string|Maximum time allowed for a backend HTTP request.|
+|`<CalloutBackendPolicies>.http.maxConnectionDuration`|string|Maximum time a connection to the backend may stay open. A connection past this duration is<br>not reused for new requests; a fresh connection is established instead, while in-flight<br>requests are not interrupted.|
+|`<CalloutBackendPolicies>.tcp`|object|TCP protocol settings for this backend.|
+|`<CalloutBackendPolicies>.tcp.keepalives`|object|TCP keepalive settings for backend connections.|
+|`<CalloutBackendPolicies>.tcp.keepalives.enabled`|boolean|Enable TCP keepalive probes on backend connections. Defaults to true.|
+|`<CalloutBackendPolicies>.tcp.keepalives.time`|string|Idle time before the first keepalive probe is sent.|
+|`<CalloutBackendPolicies>.tcp.keepalives.interval`|string|Time between successive keepalive probes.|
+|`<CalloutBackendPolicies>.tcp.keepalives.retries`|integer|Number of unacknowledged probes before the connection is considered dead.|
+|`<CalloutBackendPolicies>.tcp.connectTimeout`|string|Maximum time allowed to establish a backend TCP connection.|
+|`<CalloutBackendPolicies>.backendTunnel`|object|Tunnel settings used when connecting to this backend.|
+|`<CalloutBackendPolicies>.backendTunnel.proxy`|object|Proxy backend used to tunnel the connection.<br>Exactly one of service, host, or backend may be set.|
+|`<CalloutBackendPolicies>.backendTunnel.proxy.service`|object|Service reference. Service must be defined in the top level services list.|
+|`<CalloutBackendPolicies>.backendTunnel.proxy.service.name`|string|Name of the target Service, as defined in the top-level `services` list.|
+|`<CalloutBackendPolicies>.backendTunnel.proxy.service.port`|integer|Port on the target Service to route to.|
+|`<CalloutBackendPolicies>.backendTunnel.proxy.host`|string|Hostname or IP address|
+|`<CalloutBackendPolicies>.backendTunnel.proxy.backend`|string|Explicit backend reference. Backend must be defined in the top level backends list|
+|`<CalloutBackendPolicies>.backendTunnel.mode`|enum|How requests are sent through the proxy.<br>Possible values: `auto`, `connect`.|
+|`<CalloutBackendPolicies>.backendTunnel.policies`|[`<BackendPolicies>`](#backendpolicies)|Policies to connect to the proxy backend|
+|`<CalloutBackendPolicies>.retry`|object|Retry the callout. Each attempt has its own request timeout, so a callout that keeps<br>timing out can take `(attempts + 1) × timeout` plus backoffs. Retries multiply with route<br>retries, since each route attempt re-runs its callouts.|
+|`<CalloutBackendPolicies>.retry.attempts`|integer|Maximum number of retries after the original request. `0` disables retries.|
+|`<CalloutBackendPolicies>.retry.backoff`|string|Delay between retry attempts.|
+|`<CalloutBackendPolicies>.retry.codes`|[]integer|HTTP response status codes that should be retried. Defaults to none.|
+|`<CalloutBackendPolicies>.retry.precondition`|string|CEL expression evaluated against the request before any attempt; when `false`,<br>retries are disabled (only the initial attempt is made), e.g. `request.method == "GET"`.<br>Retrying requires buffering the request body in memory for replay, so this lets us skip<br>that cost when the request is known to be non-retriable (e.g. streaming or websockets).|
+|`<CalloutBackendPolicies>.retry.condition`|string|CEL expression evaluated against each response to decide whether to retry. A response<br>is retried when its status code is in `codes` *or* this expression evaluates to `true`.|
+
+## Config resources
+
+Values accepted by the `/api/config/resources/{kind}` API. The JSON schema for each kind is the definition of the same name, such as `config.json#/$defs/llm.provider`. For policies, select the schema option whose title matches the item ID.
+
+|Kind|Value|ID|Collection `PUT`|
+|-|-|-|-|
+|`modelCatalog`|`base` and `custom` catalogs, merged ahead of `config.modelCatalog[]`|`default`|Yes|
+|`llm.provider`|An item of `llm.providers[]`|`name`|Yes|
+|`llm.model`|An item of `llm.models[]`|`id`, or `name` if unset|Yes|
+|`llm.virtualModel`|An item of `llm.virtualModels[]`|`name`|Yes|
+|`llm.apiKey`|An item of `llm.policies.apiKey.keys[]`. Metadata prefixed with `agentgateway.dev/` is managed by agentgateway|Generated, and stored in `metadata` under `agentgateway.dev/id`|Yes. Each request creates a new key.|
+|`llm.policy`|`llm.policies.<id>`. Manage `apiKey.keys` through `llm.apiKey`|Field name, such as `apiKey`|Use item `PUT`|
+|`mcp.target`|An item of `mcp.targets[]`|`name`|Yes|
+|`mcp.policy`|`mcp.policies.<id>`|Field name|Use item `PUT`|
+|`llm.settings`|`llm.gateways`, `llm.port`, `llm.tls`|`default`|Yes|
+|`mcp.settings`|`mcp.gateways`, `mcp.port`, `mcp.statefulMode`, `mcp.prefixMode`, `mcp.failureMode`, `mcp.sseKeepAlive`, `mcp.dnsRebindingProtection`, `mcp.server`|`default`|Yes|
+|`traffic.gateway`|`gateways.<id>` with a required `name` field|`name`|Yes|
+|`traffic.route`|An item of `routes[]` with a required `name` field|`name`|Yes|
+|`traffic.tcpRoute`|An item of `tcpRoutes[]` with a required `name` field|`name`|Yes|
+|`ui.policy`|`ui.policies.<id>`|Field name|Use item `PUT`|
+|`frontend.policy`|`frontendPolicies.<id>`|Field name|Use item `PUT`|

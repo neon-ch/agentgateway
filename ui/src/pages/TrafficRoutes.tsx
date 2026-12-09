@@ -1,11 +1,19 @@
 import { Link, useLocation } from '@tanstack/react-router';
+import { Button, Checkbox, Input, InputNumber, Table, Tag } from 'antd';
 import { Pencil, Plus, Route as RouteIcon, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 
+import type { ConfigResource } from '@/api/configResourcesApi';
 import { ConfigDiffSaveActions } from '@/components/ConfigDiffDrawer';
-import { LostFieldsWarning, UnsupportedInForm, useMergedEdits } from '@/components/EditorContracts';
+import {
+	LostFieldsWarning,
+	UnsupportedInForm,
+	useMergedEdits,
+	useRowKeys
+} from '@/components/EditorContracts';
 import { EnumSelector, type EnumSelectorOption } from '@/components/EnumSelector';
 import {
+	ButtonLink,
 	ConfirmDialog,
 	Drawer,
 	Dropdown,
@@ -17,7 +25,6 @@ import {
 	StatusBanner,
 	Tooltip
 } from '@/components/Primitives';
-import { isDatabaseConfigResource } from '@/config';
 import type {
 	RouteMatch as GeneratedRouteMatch,
 	LocalAttachedRoute,
@@ -26,8 +33,10 @@ import type {
 import {
 	resetFinishedSaves,
 	useConfigDumpMode,
+	useConfigResourcesByKind,
 	useDeleteConfigResource,
-	useTrafficConfigData,
+	useRawGatewayConfig,
+	useRuntimeInfo,
 	useUpdateConfig,
 	useUpsertConfigResource
 } from '@/hooks';
@@ -43,10 +52,12 @@ import {
 	routeArray,
 	routeContexts,
 	routeDisplayName,
+	trafficGatewayMap,
 	trafficStats
 } from '@/traffic';
 import type {
 	GatewayConfig,
+	TrafficGateway,
 	TrafficListener,
 	TrafficRoute,
 	TrafficRouteBackend,
@@ -64,11 +75,13 @@ type GatewayRouteRow = {
 	route: LocalAttachedGatewayRoute;
 	routeIndex?: number;
 	resourceId?: string;
+	database?: boolean;
 };
 
 export function TrafficRoutesPage() {
 	const mode = useConfigDumpMode();
-	if (mode.isLoading) {
+	const runtime = useRuntimeInfo();
+	if (mode.isLoading || runtime.isLoading) {
 		return (
 			<div className="page-stack">
 				<PageHeader
@@ -93,19 +106,16 @@ export function TrafficRoutesPage() {
 			</div>
 		);
 	}
-	return <TrafficRoutesEditorPage />;
+	return runtime.data?.config && !runtime.data.config.binds ? (
+		<GatewayRoutesEditorPage />
+	) : (
+		<TrafficRoutesEditorPage />
+	);
 }
 
 function TrafficRoutesEditorPage() {
 	const location = useLocation();
-	const traffic = useTrafficConfigData();
-	const config = {
-		...traffic.config,
-		data: traffic.data,
-		isLoading: traffic.isLoading,
-		isError: Boolean(traffic.error),
-		error: traffic.error
-	};
+	const config = useRawGatewayConfig();
 	const update = useUpdateConfig();
 	const help = useSchemaHelp();
 	const hasLegacyBinds = Boolean(config.data?.binds?.length);
@@ -200,10 +210,6 @@ function TrafficRoutesEditorPage() {
 		closeEditor();
 	}
 
-	if (!config.isLoading && !config.isError && !hasLegacyBinds) {
-		return <GatewayRoutesEditorPage />;
-	}
-
 	return (
 		<div className="page-stack">
 			<PageHeader
@@ -211,17 +217,16 @@ function TrafficRoutesEditorPage() {
 				description="Match incoming HTTP and TCP traffic and attach inline backends."
 				actions={
 					listeners.length ? (
-						<button
-							className="button primary"
-							type="button"
+						<Button
+							type="primary"
+							icon={<Plus size={16} />}
 							onClick={() => {
 								const first = listeners[0];
 								openAddRoute(first.bindIndex, first.listenerIndex, first.listener);
 							}}
 						>
-							<Plus size={16} />
 							Add route
-						</button>
+						</Button>
 					) : undefined
 				}
 			/>
@@ -255,93 +260,103 @@ function TrafficRoutesEditorPage() {
 						}
 						action={
 							hasLegacyBinds ? (
-								<button
-									className="button primary"
-									type="button"
+								<Button
+									type="primary"
+									icon={<RouteIcon size={16} />}
 									onClick={() => {
 										const first = listeners[0];
 										if (!first) return;
 										openAddRoute(first.bindIndex, first.listenerIndex, first.listener);
 									}}
 								>
-									<RouteIcon size={16} />
 									Add route
-								</button>
+								</Button>
 							) : (
-								<Link className="button primary" to="/traffic/gateways">
-									<RouteIcon size={16} />
+								<ButtonLink
+									color="primary"
+									variant="solid"
+									icon={<RouteIcon size={16} />}
+									to="/traffic/gateways"
+								>
 									Manage gateways
-								</Link>
+								</ButtonLink>
 							)
 						}
 					/>
 				) : (
-					<div className="table-wrap">
-						<table>
-							<thead>
-								<tr>
-									<th>Name</th>
-									<th>Type</th>
-									<th>Bind</th>
-									<th>Listener</th>
-									<th>Match</th>
-									<th>Backends</th>
-									<th />
-								</tr>
-							</thead>
-							<tbody>
-								{routes.map(context => (
-									<tr
-										key={`${context.bindIndex}-${context.listenerIndex}-${context.kind}-${context.routeIndex}`}
+					<Table<RouteContext>
+						size="middle"
+						rowKey={context =>
+							`${context.bindIndex}-${context.listenerIndex}-${context.kind}-${context.routeIndex}`
+						}
+						dataSource={routes}
+						pagination={false}
+						columns={[
+							{
+								title: 'Name',
+								key: 'name',
+								render: (_, context) => (
+									<strong>{routeDisplayName(context.route, context.routeIndex)}</strong>
+								)
+							},
+							{
+								title: 'Type',
+								key: 'type',
+								render: (_, context) => <Tag>{context.kind.toUpperCase()}</Tag>
+							},
+							{ title: 'Bind', key: 'bind', render: (_, context) => context.bind.port ?? '*' },
+							{
+								title: 'Listener',
+								key: 'listener',
+								render: (_, context) => (
+									<Link
+										className="table-link"
+										to="/traffic/listeners"
+										search={{
+											drawer: `listener:${context.bindIndex}:${context.listenerIndex}`
+										}}
 									>
-										<td className="strong">
-											{routeDisplayName(context.route, context.routeIndex)}
-										</td>
-										<td>
-											<span className="badge">{context.kind.toUpperCase()}</span>
-										</td>
-										<td>{context.bind.port ?? '*'}</td>
-										<td>
-											<Link
-												className="table-link"
-												to="/traffic/listeners"
-												search={{
-													drawer: `listener:${context.bindIndex}:${context.listenerIndex}`
-												}}
-											>
-												{listenerDisplayName(context.listener, context.listenerIndex)}
-											</Link>
-										</td>
-										<td>{context.kind === 'http' ? httpPathSummary(context.route) : 'TCP'}</td>
-										<td>{backendListSummary(context.route.backends)}</td>
-										<td className="row-actions">
-											<Tooltip content="Edit route">
-												<button
-													className="icon-button"
-													type="button"
-													aria-label="Edit route"
-													onClick={() => openEditRoute(context)}
-												>
-													<Pencil size={16} />
-												</button>
-											</Tooltip>
-											<Tooltip content="Delete route">
-												<button
-													className="icon-button danger"
-													type="button"
-													aria-label="Delete route"
-													disabled={update.isPending}
-													onClick={() => setDeletingRoute(context)}
-												>
-													<Trash2 size={16} />
-												</button>
-											</Tooltip>
-										</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
-					</div>
+										{listenerDisplayName(context.listener, context.listenerIndex)}
+									</Link>
+								)
+							},
+							{
+								title: 'Match',
+								key: 'match',
+								render: (_, context) =>
+									context.kind === 'http' ? httpPathSummary(context.route) : 'TCP'
+							},
+							{
+								title: 'Backends',
+								key: 'backends',
+								render: (_, context) => backendListSummary(context.route.backends)
+							},
+							{
+								key: 'actions',
+								align: 'right',
+								render: (_, context) => (
+									<div className="row-actions">
+										<Tooltip content="Edit route">
+											<Button
+												aria-label="Edit route"
+												icon={<Pencil size={16} />}
+												onClick={() => openEditRoute(context)}
+											/>
+										</Tooltip>
+										<Tooltip content="Delete route">
+											<Button
+												danger
+												aria-label="Delete route"
+												icon={<Trash2 size={16} />}
+												disabled={update.isPending}
+												onClick={() => setDeletingRoute(context)}
+											/>
+										</Tooltip>
+									</div>
+								)
+							}
+						]}
+					/>
 				)}
 			</Panel>
 
@@ -402,50 +417,50 @@ function TrafficRoutesEditorPage() {
 }
 
 function GatewayRoutesEditorPage() {
-	const traffic = useTrafficConfigData();
-	const config = {
-		...traffic.config,
-		data: traffic.data,
-		isLoading: traffic.isLoading,
-		isError: Boolean(traffic.error),
-		error: traffic.error
-	};
+	const runtime = useRuntimeInfo();
+	const hybrid = runtime.data?.ui.configStoreMode === 'hybrid';
+	const gatewayQuery = useConfigResourcesByKind('traffic.gateway');
+	const routeQuery = useConfigResourcesByKind('traffic.route');
+	const tcpRouteQuery = useConfigResourcesByKind('traffic.tcpRoute');
+	const queries = [gatewayQuery, routeQuery, tcpRouteQuery];
+	const isLoading = queries.some(query => query.isLoading);
+	const forbidden = queries.some(query => query.forbidden);
 	const upsertResource = useUpsertConfigResource();
 	const deleteResource = useDeleteConfigResource();
 	const help = useSchemaHelp();
-	const routes: GatewayRouteRow[] = [
-		...(config.data?.routes ?? []).map((route, routeIndex) => {
-			const database = traffic.resources?.find(
-				resource => resource.kind === 'traffic.route' && resource.id === route.name
-			);
-			return {
-				kind: 'http' as const,
-				route,
+	const gateways = useMemo(
+		() => trafficGatewayMap(gatewayQuery.data?.resources),
+		[gatewayQuery.data]
+	);
+	const routes = useMemo<GatewayRouteRow[]>(() => {
+		const rows = (kind: RouteKind, resources: ConfigResource[] = []) =>
+			resources.map((resource, routeIndex) => ({
+				kind,
+				route: resource.value as LocalAttachedGatewayRoute,
 				routeIndex,
-				resourceId: database?.id ?? route.name ?? undefined
-			};
-		}),
-		...(config.data?.tcpRoutes ?? []).map((route, routeIndex) => {
-			const database = traffic.resources?.find(
-				resource => resource.kind === 'traffic.tcpRoute' && resource.id === route.name
-			);
-			return {
-				kind: 'tcp' as const,
-				route,
-				routeIndex,
-				resourceId: database?.id ?? route.name ?? undefined
-			};
-		})
-	];
-	const httpGatewayOptions = gatewayReferenceOptions(config.data, 'http');
-	const tcpGatewayOptions = gatewayReferenceOptions(config.data, 'tcp');
-	const hasGatewayOptions = Boolean(httpGatewayOptions.length || tcpGatewayOptions.length);
+				// Unnamed file routes are listed by position and are read-only here.
+				resourceId: resource.id.startsWith('@index:') ? undefined : resource.id,
+				database: resource.source === 'database'
+			}));
+		return [
+			...rows('http', routeQuery.data?.resources),
+			...rows('tcp', tcpRouteQuery.data?.resources)
+		];
+	}, [routeQuery.data, tcpRouteQuery.data]);
 	const [editing, setEditing] = useState<{
 		kind: RouteKind;
 		routeIndex?: number;
 		resourceId?: string;
 		route: LocalAttachedGatewayRoute;
 	} | null>(null);
+	const editingFileDiff =
+		Boolean(editing) &&
+		!(hybrid && (!editing?.resourceId || databaseRoute(editing.kind, editing.resourceId)));
+	const rawConfig = useRawGatewayConfig({ enabled: editingFileDiff });
+	const error = runtime.error ?? queries.find(query => query.error)?.error ?? rawConfig.error;
+	const httpGatewayOptions = gatewayReferenceOptions(gateways, 'http');
+	const tcpGatewayOptions = gatewayReferenceOptions(gateways, 'tcp');
+	const hasGatewayOptions = Boolean(httpGatewayOptions.length || tcpGatewayOptions.length);
 	const saveError = upsertResource.error?.message ?? deleteResource.error?.message ?? null;
 	const saved = upsertResource.isSuccess || deleteResource.isSuccess;
 
@@ -470,14 +485,7 @@ function GatewayRoutesEditorPage() {
 	}
 
 	function databaseRoute(kind: RouteKind, resourceId: string | undefined) {
-		return Boolean(
-			resourceId &&
-				isDatabaseConfigResource(
-					traffic.resources,
-					kind === 'http' ? 'traffic.route' : 'traffic.tcpRoute',
-					resourceId
-				)
-		);
+		return routes.some(row => row.kind === kind && row.resourceId === resourceId && row.database);
 	}
 
 	return (
@@ -486,15 +494,14 @@ function GatewayRoutesEditorPage() {
 				title="Traffic Routes"
 				description="Attach HTTP and TCP routes to traffic gateways."
 				actions={
-					<button
-						className="button primary"
-						type="button"
+					<Button
+						type="primary"
+						icon={<Plus size={16} />}
 						disabled={!hasGatewayOptions}
 						onClick={() => openAddRoute(httpGatewayOptions.length ? 'http' : 'tcp')}
 					>
-						<Plus size={16} />
 						Add route
-					</button>
+					</Button>
 				}
 			/>
 
@@ -506,21 +513,29 @@ function GatewayRoutesEditorPage() {
 			{saved ? <StatusBanner state="ok" title="Configuration saved" /> : null}
 
 			<Panel>
-				{config.isLoading ? (
+				{isLoading ? (
 					<StatusBanner state="loading" title="Loading traffic routes" />
-				) : config.isError ? (
+				) : error ? (
 					<StatusBanner state="bad" title="Configuration API unavailable">
-						{config.error?.message}
+						{error.message}
+					</StatusBanner>
+				) : forbidden ? (
+					<StatusBanner state="warn" title="Routes are hidden">
+						Your access does not include viewing traffic gateways and routes.
 					</StatusBanner>
 				) : !hasGatewayOptions ? (
 					<EmptyState
 						title="No traffic gateways configured"
 						description="Add a gateway before attaching routes."
 						action={
-							<Link className="button primary" to="/traffic/gateways">
-								<RouteIcon size={16} />
+							<ButtonLink
+								color="primary"
+								variant="solid"
+								icon={<RouteIcon size={16} />}
+								to="/traffic/gateways"
+							>
 								Manage gateways
-							</Link>
+							</ButtonLink>
 						}
 					/>
 				) : !routes.length ? (
@@ -528,111 +543,118 @@ function GatewayRoutesEditorPage() {
 						title="No traffic routes configured"
 						description="Attach a route to a gateway."
 						action={
-							<button
-								className="button primary"
-								type="button"
+							<Button
+								type="primary"
+								icon={<RouteIcon size={16} />}
 								onClick={() => openAddRoute(httpGatewayOptions.length ? 'http' : 'tcp')}
 							>
-								<RouteIcon size={16} />
 								Add route
-							</button>
+							</Button>
 						}
 					/>
 				) : (
-					<div className="table-wrap">
-						<table>
-							<thead>
-								<tr>
-									<th>Name</th>
-									<th>Kind</th>
-									<th>Gateway</th>
-									<th>Match</th>
-									<th>Backends</th>
-									<th />
-								</tr>
-							</thead>
-							<tbody>
-								{routes.map(({ kind, route, routeIndex, resourceId }) => (
-									<tr key={`${kind}-${resourceId ?? routeIndex}`}>
-										<td className="strong">{routeDisplayName(route, routeIndex ?? 0)}</td>
-										<td>
-											<span className="badge">{kind.toUpperCase()}</span>
-										</td>
-										<td>{effectiveGatewayRouteRef(route, config.data, kind) || 'Unassigned'}</td>
-										<td>{kind === 'http' ? httpPathSummary(route) : 'TCP'}</td>
-										<td>{backendListSummary(route.backends)}</td>
-										<td className="row-actions">
-											<Tooltip
-												content={
-													resourceId
-														? 'Edit route'
-														: 'Unnamed routes must be edited in raw configuration'
+					<Table<GatewayRouteRow>
+						size="middle"
+						rowKey={row => `${row.kind}-${row.resourceId ?? row.routeIndex}`}
+						dataSource={routes}
+						pagination={false}
+						columns={[
+							{
+								title: 'Name',
+								key: 'name',
+								render: (_, row) => (
+									<strong>{routeDisplayName(row.route, row.routeIndex ?? 0)}</strong>
+								)
+							},
+							{
+								title: 'Kind',
+								key: 'kind',
+								render: (_, row) => <Tag>{row.kind.toUpperCase()}</Tag>
+							},
+							{
+								title: 'Gateway',
+								key: 'gateway',
+								render: (_, row) =>
+									effectiveGatewayRouteRef(row.route, gateways, row.kind) || 'Unassigned'
+							},
+							{
+								title: 'Match',
+								key: 'match',
+								render: (_, row) => (row.kind === 'http' ? httpPathSummary(row.route) : 'TCP')
+							},
+							{
+								title: 'Backends',
+								key: 'backends',
+								render: (_, row) => backendListSummary(row.route.backends)
+							},
+							{
+								key: 'actions',
+								align: 'right',
+								render: (_, { kind, route, routeIndex, resourceId }) => (
+									<div className="row-actions">
+										<Tooltip
+											content={
+												resourceId
+													? 'Edit route'
+													: 'Unnamed routes must be edited in raw configuration'
+											}
+										>
+											<Button
+												aria-label="Edit route"
+												icon={<Pencil size={16} />}
+												disabled={!resourceId}
+												onClick={() =>
+													setEditing({
+														kind,
+														routeIndex,
+														resourceId,
+														route: structuredClone(route)
+													})
 												}
-											>
-												<button
-													className="icon-button"
-													type="button"
-													aria-label="Edit route"
-													disabled={!resourceId}
-													onClick={() =>
-														setEditing({
-															kind,
-															routeIndex,
-															resourceId,
-															route: structuredClone(route)
-														})
-													}
-												>
-													<Pencil size={16} />
-												</button>
-											</Tooltip>
-											<Tooltip
-												content={
-													!resourceId
-														? 'Unnamed routes must be deleted in raw configuration'
-														: traffic.hybrid && !databaseRoute(kind, resourceId)
-															? 'File-owned routes cannot be deleted here'
-															: 'Delete route'
-												}
-											>
-												<button
-													className="icon-button danger"
-													type="button"
-													aria-label="Delete route"
-													disabled={
-														!resourceId || (traffic.hybrid && !databaseRoute(kind, resourceId))
-													}
-													onClick={() => {
-														if (!resourceId) return;
-														deleteResource.mutate({
-															kind: kind === 'http' ? 'traffic.route' : 'traffic.tcpRoute',
-															id: resourceId
-														});
-													}}
-												>
-													<Trash2 size={16} />
-												</button>
-											</Tooltip>
-										</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
-					</div>
+											/>
+										</Tooltip>
+										<Tooltip
+											content={
+												!resourceId
+													? 'Unnamed routes must be deleted in raw configuration'
+													: hybrid && !databaseRoute(kind, resourceId)
+														? 'File-owned routes cannot be deleted here'
+														: 'Delete route'
+											}
+										>
+											<Button
+												danger
+												aria-label="Delete route"
+												icon={<Trash2 size={16} />}
+												disabled={!resourceId || (hybrid && !databaseRoute(kind, resourceId))}
+												onClick={() => {
+													if (!resourceId) return;
+													deleteResource.mutate({
+														kind: kind === 'http' ? 'traffic.route' : 'traffic.tcpRoute',
+														id: resourceId
+													});
+												}}
+											/>
+										</Tooltip>
+									</div>
+								)
+							}
+						]}
+					/>
 				)}
 			</Panel>
 
 			{editing ? (
 				<GatewayRouteEditor
-					config={config.data}
+					config={rawConfig.data}
+					gateways={gateways}
 					editing={editing}
 					help={help}
 					saving={upsertResource.isPending || deleteResource.isPending}
 					saveError={upsertResource.error?.message}
 					onCancel={cancelEditor}
 					databaseBacked={
-						traffic.hybrid &&
-						(!editing.resourceId || databaseRoute(editing.kind, editing.resourceId))
+						hybrid && (!editing.resourceId || databaseRoute(editing.kind, editing.resourceId))
 					}
 					onSave={nextEditing => {
 						const name = nextEditing.route.name?.trim();
@@ -673,6 +695,7 @@ function GatewayRoutesEditorPage() {
 
 function GatewayRouteEditor(props: {
 	config?: GatewayConfig;
+	gateways: Record<string, TrafficGateway>;
 	editing: {
 		kind: RouteKind;
 		routeIndex?: number;
@@ -693,9 +716,9 @@ function GatewayRouteEditor(props: {
 }) {
 	const [kind, setKind] = useState<RouteKind>(props.editing.kind);
 	const [route, setRoute] = useState<LocalAttachedGatewayRoute>(props.editing.route);
-	const gatewayOptions = gatewayReferenceOptions(props.config, kind);
+	const gatewayOptions = gatewayReferenceOptions(props.gateways, kind);
 	const [gateway, setGateway] = useState(
-		effectiveGatewayRouteRef(props.editing.route, props.config, kind)
+		effectiveGatewayRouteRef(props.editing.route, props.gateways, kind)
 	);
 	const multipleGateways = Array.isArray(route.gateways) && route.gateways.length > 1;
 	const preview = cleanGatewayRoute(
@@ -703,7 +726,7 @@ function GatewayRouteEditor(props: {
 			...route,
 			gateways: multipleGateways
 				? route.gateways
-				: implicitDefaultRouteGateway(route, props.config, gateway, kind)
+				: implicitDefaultRouteGateway(route, props.gateways, gateway, kind)
 					? undefined
 					: gateway
 		} as LocalAttachedGatewayRoute,
@@ -742,7 +765,7 @@ function GatewayRouteEditor(props: {
 					const next = value as LocalAttachedGatewayRoute;
 					setRoute(next);
 					merged.reset(next);
-					setGateway(effectiveGatewayRouteRef(next, props.config, kind));
+					setGateway(effectiveGatewayRouteRef(next, props.gateways, kind));
 				},
 				empty: makeRoute(kind)
 			}}
@@ -796,7 +819,7 @@ function GatewayRouteEditor(props: {
 							]}
 							onChange={value => {
 								const nextKind = value as RouteKind;
-								const nextOptions = gatewayReferenceOptions(props.config, nextKind);
+								const nextOptions = gatewayReferenceOptions(props.gateways, nextKind);
 								setKind(nextKind);
 								setGateway(nextOptions[0]?.value ?? '');
 								setRoute(makeRoute(nextKind) as LocalAttachedGatewayRoute);
@@ -830,7 +853,7 @@ function GatewayRouteEditor(props: {
 								: props.help.field<TrafficTcpRoute>('LocalTCPRoute', 'name')
 						}
 					>
-						<input
+						<Input
 							value={route.name ?? ''}
 							onChange={event => setRoute({ ...route, name: event.target.value })}
 							placeholder="api"
@@ -853,7 +876,7 @@ function GatewayRouteEditor(props: {
 									)
 						}
 					>
-						<input
+						<Input
 							value={(route.hostnames ?? []).join(', ')}
 							onChange={event => setRoute({ ...route, hostnames: splitList(event.target.value) })}
 							placeholder="example.com, *.example.com"
@@ -1020,7 +1043,7 @@ function RouteEditor(props: {
 								: props.help.field<TrafficTcpRoute>('LocalTCPRoute', 'name')
 						}
 					>
-						<input
+						<Input
 							value={route.name ?? ''}
 							onChange={event => setRoute({ ...route, name: event.target.value })}
 							placeholder="api"
@@ -1035,7 +1058,7 @@ function RouteEditor(props: {
 							'Comma-separated hostnames. Wildcards are allowed.'
 						)}
 					>
-						<input
+						<Input
 							value={(route.hostnames ?? []).join(', ')}
 							onChange={event => setRoute({ ...route, hostnames: splitList(event.target.value) })}
 							placeholder="example.com, *.example.com"
@@ -1109,7 +1132,7 @@ function HttpMatchEditor(props: {
 					path="matches.0.path"
 					tooltip={props.help.field<GeneratedRouteMatch>('RouteMatch', 'path')}
 				>
-					<input
+					<Input
 						value={pathValue}
 						onChange={event =>
 							updateFirst({
@@ -1125,7 +1148,7 @@ function HttpMatchEditor(props: {
 					path="matches.0.method"
 					tooltip={props.help.field<GeneratedRouteMatch>('RouteMatch', 'method')}
 				>
-					<input
+					<Input
 						value={first.method ?? ''}
 						onChange={event => updateFirst({ ...first, method: event.target.value || undefined })}
 						placeholder="GET"
@@ -1150,6 +1173,7 @@ function HeaderConditionsEditor(props: {
 	headers: HeaderMatch[];
 	onChange: (headers: HeaderMatch[]) => void;
 }) {
+	const rows = useRowKeys(props.headers.length);
 	return (
 		<div className="traffic-match-editor">
 			<div className="traffic-match-editor-header">
@@ -1157,30 +1181,29 @@ function HeaderConditionsEditor(props: {
 					<h4>Headers</h4>
 					<p>Every listed header condition must match.</p>
 				</div>
-				<button
-					className="button small"
-					type="button"
+				<Button
+					size="small"
+					icon={<Plus size={16} />}
 					onClick={() => props.onChange([...props.headers, { name: '', value: { exact: '' } }])}
 				>
-					<Plus size={16} />
 					Add header
-				</button>
+				</Button>
 			</div>
 			{props.headers.length ? (
 				<div className="match-header-list">
 					{props.headers.map((header, index) => (
 						<HeaderConditionRow
-							// biome-ignore lint/suspicious/noArrayIndexKey: Existing lint violation; remove this suppression when the underlying issue is fixed.
-							key={index}
+							key={rows.keys[index]}
 							header={header}
 							onChange={next =>
 								props.onChange(
 									props.headers.map((item, itemIndex) => (itemIndex === index ? next : item))
 								)
 							}
-							onRemove={() =>
-								props.onChange(props.headers.filter((_, itemIndex) => itemIndex !== index))
-							}
+							onRemove={() => {
+								rows.remove(index);
+								props.onChange(props.headers.filter((_, itemIndex) => itemIndex !== index));
+							}}
 						/>
 					))}
 				</div>
@@ -1211,13 +1234,13 @@ function HeaderConditionRow(props: {
 	return (
 		<div className="header-match-row">
 			<div className="condition-inputs">
-				<input
+				<Input
 					aria-label="Header name"
 					value={props.header.name}
 					onChange={event => props.onChange({ ...props.header, name: event.target.value })}
 					placeholder="Header name"
 				/>
-				<input
+				<Input
 					aria-label="Header value"
 					value={text}
 					onChange={event => setText(event.target.value)}
@@ -1225,23 +1248,16 @@ function HeaderConditionRow(props: {
 				/>
 			</div>
 			<div className="condition-actions">
-				<label className={mode === 'regex' ? 'regex-toggle selected' : 'regex-toggle'}>
-					<input
-						type="checkbox"
-						checked={mode === 'regex'}
-						onChange={event => setMode(event.target.checked)}
-					/>
+				<Checkbox checked={mode === 'regex'} onChange={event => setMode(event.target.checked)}>
 					Regex
-				</label>
+				</Checkbox>
 				<Tooltip content="Remove header condition">
-					<button
-						className="icon-button danger"
-						type="button"
+					<Button
+						danger
 						aria-label="Remove header condition"
+						icon={<Trash2 size={15} />}
 						onClick={props.onRemove}
-					>
-						<Trash2 size={15} />
-					</button>
+					/>
 				</Tooltip>
 			</div>
 		</div>
@@ -1252,6 +1268,7 @@ function QueryConditionsEditor(props: {
 	query: QueryMatch[];
 	onChange: (query: QueryMatch[]) => void;
 }) {
+	const rows = useRowKeys(props.query.length);
 	return (
 		<div className="traffic-match-editor">
 			<div className="traffic-match-editor-header">
@@ -1259,30 +1276,29 @@ function QueryConditionsEditor(props: {
 					<h4>Query</h4>
 					<p>Every listed query condition must match.</p>
 				</div>
-				<button
-					className="button small"
-					type="button"
+				<Button
+					size="small"
+					icon={<Plus size={16} />}
 					onClick={() => props.onChange([...props.query, { name: '', value: { exact: '' } }])}
 				>
-					<Plus size={16} />
 					Add query
-				</button>
+				</Button>
 			</div>
 			{props.query.length ? (
 				<div className="match-header-list">
 					{props.query.map((query, index) => (
 						<QueryConditionRow
-							// biome-ignore lint/suspicious/noArrayIndexKey: Existing lint violation; remove this suppression when the underlying issue is fixed.
-							key={index}
+							key={rows.keys[index]}
 							query={query}
 							onChange={next =>
 								props.onChange(
 									props.query.map((item, itemIndex) => (itemIndex === index ? next : item))
 								)
 							}
-							onRemove={() =>
-								props.onChange(props.query.filter((_, itemIndex) => itemIndex !== index))
-							}
+							onRemove={() => {
+								rows.remove(index);
+								props.onChange(props.query.filter((_, itemIndex) => itemIndex !== index));
+							}}
 						/>
 					))}
 				</div>
@@ -1313,13 +1329,13 @@ function QueryConditionRow(props: {
 	return (
 		<div className="header-match-row">
 			<div className="condition-inputs">
-				<input
+				<Input
 					aria-label="Query name"
 					value={props.query.name}
 					onChange={event => props.onChange({ ...props.query, name: event.target.value })}
 					placeholder="Query name"
 				/>
-				<input
+				<Input
 					aria-label="Query value"
 					value={text}
 					onChange={event => setText(event.target.value)}
@@ -1327,23 +1343,16 @@ function QueryConditionRow(props: {
 				/>
 			</div>
 			<div className="condition-actions">
-				<label className={mode === 'regex' ? 'regex-toggle selected' : 'regex-toggle'}>
-					<input
-						type="checkbox"
-						checked={mode === 'regex'}
-						onChange={event => setMode(event.target.checked)}
-					/>
+				<Checkbox checked={mode === 'regex'} onChange={event => setMode(event.target.checked)}>
 					Regex
-				</label>
+				</Checkbox>
 				<Tooltip content="Remove query condition">
-					<button
-						className="icon-button danger"
-						type="button"
+					<Button
+						danger
 						aria-label="Remove query condition"
+						icon={<Trash2 size={15} />}
 						onClick={props.onRemove}
-					>
-						<Trash2 size={15} />
-					</button>
+					/>
 				</Tooltip>
 			</div>
 		</div>
@@ -1365,6 +1374,7 @@ function RouteBackendsEditor(props: {
 	backends: TrafficBackend[];
 	onChange: (backends: TrafficBackend[]) => void;
 }) {
+	const rows = useRowKeys(props.backends.length);
 	return (
 		<div className="traffic-backend-editor">
 			<div className="traffic-match-editor-header">
@@ -1372,21 +1382,19 @@ function RouteBackendsEditor(props: {
 					<h4>Backends</h4>
 					<p>Traffic that matches this route is forwarded to these targets.</p>
 				</div>
-				<button
-					className="button small"
-					type="button"
+				<Button
+					size="small"
+					icon={<Plus size={16} />}
 					onClick={() => props.onChange([...props.backends, makeBackend(props.kind, 'host')])}
 				>
-					<Plus size={16} />
 					Add backend
-				</button>
+				</Button>
 			</div>
 			{props.backends.length ? (
 				<div className="route-backend-list">
 					{props.backends.map((backend, index) => (
 						<RouteBackendRow
-							// biome-ignore lint/suspicious/noArrayIndexKey: Existing lint violation; remove this suppression when the underlying issue is fixed.
-							key={index}
+							key={rows.keys[index]}
 							kind={props.kind}
 							path={`backends.${index}`}
 							help={props.help}
@@ -1396,9 +1404,10 @@ function RouteBackendsEditor(props: {
 									props.backends.map((item, itemIndex) => (itemIndex === index ? next : item))
 								)
 							}
-							onRemove={() =>
-								props.onChange(props.backends.filter((_, itemIndex) => itemIndex !== index))
-							}
+							onRemove={() => {
+								rows.remove(index);
+								props.onChange(props.backends.filter((_, itemIndex) => itemIndex !== index));
+							}}
 						/>
 					))}
 				</div>
@@ -1456,15 +1465,14 @@ function RouteBackendRow(props: {
 								: props.help.field<TrafficTcpRouteBackend>('LocalTCPRouteBackend', 'weight')
 						}
 					>
-						<input
+						<InputNumber
 							min={1}
-							type="number"
 							value={weight}
-							onChange={event =>
+							onChange={value =>
 								props.onChange(
 									cleanBackendCommon({
 										...backend,
-										weight: Number(event.target.value) || 1
+										weight: Number(value) || 1
 									} as TrafficBackend)
 								)
 							}
@@ -1489,14 +1497,12 @@ function RouteBackendRow(props: {
 				/>
 			</div>
 			<Tooltip content="Remove backend">
-				<button
-					className="icon-button danger"
-					type="button"
+				<Button
+					danger
 					aria-label="Remove backend"
+					icon={<Trash2 size={15} />}
 					onClick={props.onRemove}
-				>
-					<Trash2 size={15} />
-				</button>
+				/>
 			</Tooltip>
 		</div>
 	);
@@ -1522,7 +1528,7 @@ function BackendTargetFields(props: {
 							: props.help.field<TrafficTcpRouteBackend>('LocalTCPRouteBackend', 'host')
 					}
 				>
-					<input
+					<Input
 						value={props.backend.host}
 						onChange={event =>
 							props.onChange(
@@ -1551,7 +1557,7 @@ function BackendTargetFields(props: {
 							: props.help.field<TrafficTcpRouteBackend>('LocalTCPRouteBackend', 'backend')
 					}
 				>
-					<input
+					<Input
 						value={props.backend.backend}
 						onChange={event =>
 							props.onChange(
@@ -1574,7 +1580,7 @@ function BackendTargetFields(props: {
 		return (
 			<div className="route-backend-target-grid service">
 				<Field label="Namespace" path={`${props.path}.service.name`}>
-					<input
+					<Input
 						value={serviceName.namespace}
 						onChange={event =>
 							props.onChange(
@@ -1591,7 +1597,7 @@ function BackendTargetFields(props: {
 					/>
 				</Field>
 				<Field label="Hostname" path={`${props.path}.service.name`}>
-					<input
+					<Input
 						value={serviceName.hostname}
 						onChange={event =>
 							props.onChange(
@@ -1608,18 +1614,17 @@ function BackendTargetFields(props: {
 					/>
 				</Field>
 				<Field label="Port" path={`${props.path}.service.port`}>
-					<input
-						type="number"
+					<InputNumber
 						min={1}
 						max={65535}
 						value={service.port}
-						onChange={event =>
+						onChange={value =>
 							props.onChange(
 								cleanBackendCommon({
 									...props.backend,
 									service: {
 										...service,
-										port: Number(event.target.value) || 80
+										port: Number(value) || 80
 									}
 								})
 							)
@@ -1634,7 +1639,7 @@ function BackendTargetFields(props: {
 		return (
 			<div className="route-backend-target-grid single">
 				<Field label="Route group" path={`${props.path}.routeGroup`}>
-					<input
+					<Input
 						value={props.backend.routeGroup}
 						onChange={event =>
 							props.onChange(
@@ -1921,8 +1926,8 @@ function routeSearchValue(context: ReturnType<typeof routeContexts>[number]) {
 	return `${context.bindIndex}:${context.listenerIndex}:${context.kind}:${context.routeIndex}`;
 }
 
-function gatewayReferenceOptions(config: GatewayConfig | null | undefined, kind: RouteKind) {
-	return Object.entries(config?.gateways ?? {}).flatMap(([name, gateway]) => {
+function gatewayReferenceOptions(gateways: Record<string, TrafficGateway>, kind: RouteKind) {
+	return Object.entries(gateways).flatMap(([name, gateway]) => {
 		const listeners = gateway.listeners ?? [];
 		if (!listeners.length) {
 			if (gatewayRouteKind(gateway) !== kind) return [];
@@ -1974,24 +1979,22 @@ function gatewayRouteRef(route: Pick<LocalAttachedGatewayRoute, 'gateways'>) {
 
 function effectiveGatewayRouteRef(
 	route: Pick<LocalAttachedGatewayRoute, 'gateways'>,
-	config: GatewayConfig | null | undefined,
+	gateways: Record<string, TrafficGateway>,
 	kind: RouteKind
 ) {
 	return (
 		gatewayRouteRef(route) ||
-		(config?.gateways?.default && gatewayHasRouteKind(config.gateways.default, kind)
-			? 'default'
-			: '')
+		(gateways.default && gatewayHasRouteKind(gateways.default, kind) ? 'default' : '')
 	);
 }
 
 function implicitDefaultRouteGateway(
 	route: Pick<LocalAttachedGatewayRoute, 'gateways'>,
-	config: GatewayConfig | null | undefined,
+	gateways: Record<string, TrafficGateway>,
 	gateway: string,
 	kind: RouteKind
 ) {
-	const defaultGateway = config?.gateways?.default;
+	const defaultGateway = gateways.default;
 	return (
 		!gatewayRouteRef(route) &&
 		gateway === 'default' &&

@@ -10,7 +10,7 @@ use crate::types::{
 use crate::webhook::{Message, ResponseChoice};
 use crate::{AIError, InputFormat, LLMRequest, LLMRequestParams, LLMResponse, json};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 pub struct Request {
 	pub messages: Vec<RequestMessage>,
 	#[serde(skip_serializing_if = "Option::is_none")]
@@ -293,6 +293,21 @@ impl Usage {
 	}
 }
 
+impl Response {
+	pub fn response_id(&self) -> Option<Strng> {
+		self.rest.get("id").and_then(|v| v.as_str()).map(strng::new)
+	}
+
+	pub fn finish_reasons(&self) -> Option<Vec<Strng>> {
+		super::finish_reasons(
+			self
+				.choices
+				.iter()
+				.map(|c| c.rest.get("finish_reason").and_then(|v| v.as_str())),
+		)
+	}
+}
+
 impl ResponseType for Response {
 	fn to_llm_response(&self, log_content: crate::LogContentFields) -> LLMResponse {
 		let output_messages = if log_content.tool_calls {
@@ -348,6 +363,9 @@ impl ResponseType for Response {
 			}),
 			service_tier: self.service_tier.as_deref().map(Into::into),
 			provider_model: Some(strng::new(&self.model)),
+			served_model: None,
+			response_id: self.response_id(),
+			finish_reasons: self.finish_reasons(),
 			completion: if log_content.completion {
 				Some(
 					self
@@ -499,11 +517,7 @@ fn extract_output_messages(choices: &[Choice]) -> Option<Vec<OutputMessage>> {
 						let arguments = function
 							.get("arguments")
 							.and_then(|v| v.as_str())
-							.map(|s| match serde_json::from_str(s) {
-								Ok(arguments) => arguments,
-								Err(_) if s.trim().is_empty() => serde_json::Value::Object(Default::default()),
-								Err(_) => serde_json::Value::String(s.to_owned()),
-							})
+							.map(super::logged_tool_arguments)
 							.unwrap_or(serde_json::Value::Object(Default::default()));
 
 						content.push(OutputMessagePart::ToolCall {
@@ -530,6 +544,28 @@ fn extract_output_messages(choices: &[Choice]) -> Option<Vec<OutputMessage>> {
 		.collect();
 
 	(!messages.is_empty()).then_some(messages)
+}
+
+/// The tool calls of the first choice, the only one a translated reply carries.
+pub fn typed_tool_calls(resp: &typed::Response) -> Vec<OutputMessagePart> {
+	let Some(choice) = resp.choices.first() else {
+		return Vec::new();
+	};
+	choice
+		.message
+		.tool_calls
+		.iter()
+		.flatten()
+		.filter_map(|call| match call {
+			typed::MessageToolCalls::Function(call) => Some(OutputMessagePart::ToolCall {
+				id: strng::new(&call.id),
+				name: strng::new(&call.function.name),
+				arguments: super::logged_tool_arguments(&call.function.arguments),
+			}),
+			// A real custom call does not parse yet: providers send it under `custom`, not `custom_tool`.
+			typed::MessageToolCalls::Custom(_) => None,
+		})
+		.collect()
 }
 
 /// `rest` keys preserved when a masked text run collapses; see `scan_text_runs`.
@@ -582,7 +618,6 @@ impl super::RequestType for Request {
 			input_format: InputFormat::Completions,
 			cache_convention: crate::CacheTokenConvention::pending(),
 			request_model: model,
-			original_model: None,
 			provider,
 			streaming: self.stream.unwrap_or_default(),
 			params: LLMRequestParams {
@@ -607,8 +642,7 @@ impl super::RequestType for Request {
 					typed::ReasoningEffort::Max => crate::ReasoningEffort::Max,
 				}),
 			},
-			prompt: Default::default(),
-			provider_state: None,
+			..Default::default()
 		};
 		Ok(llm)
 	}
@@ -707,15 +741,16 @@ impl super::RequestType for Request {
 		self.messages = messages.into_iter().map(convert_message).collect();
 	}
 
-	fn visit_text_mut(&mut self, f: &mut dyn FnMut(ContentScope, &mut String)) {
-		for msg in &mut self.messages {
+	fn visit_text_mut(&mut self, f: &mut dyn FnMut(super::RequestText, &mut String)) {
+		for (index, msg) in self.messages.iter_mut().enumerate() {
 			let scope = match msg.role.as_str() {
 				"tool" | "function" => ContentScope::ToolOutput,
 				"system" | "developer" => ContentScope::SystemPrompt,
 				_ => ContentScope::Messages,
 			};
+			let content = super::RequestText::in_message(scope, index);
 			match &mut msg.content {
-				Some(Content::Text(text)) => f(scope, text),
+				Some(Content::Text(text)) => f(content, text),
 				Some(Content::Array(parts)) => {
 					super::scan_text_runs(
 						parts,
@@ -723,23 +758,34 @@ impl super::RequestType for Request {
 						|p| p.text.as_mut(),
 						|p| Some(&mut p.rest),
 						PRESERVED_REST_KEYS,
-						&mut |text| f(scope, text),
+						&mut |text| f(content, text),
 					);
 				},
 				None => {},
 			}
 
+			let mut tool_text = |scope: ContentScope, text: &mut String| f(scope.into(), text);
 			// in completions API, tool call args are json-in-json
 			// avoiding parsing means a mask can potentially break the json
 			for call in msg.tool_calls.iter_mut().flatten() {
-				super::visit_json_at(call, &["function", "arguments"], ContentScope::ToolInput, f);
-				super::visit_json_at(call, &["custom", "input"], ContentScope::ToolInput, f);
+				super::visit_json_at(
+					call,
+					&["function", "arguments"],
+					ContentScope::ToolInput,
+					&mut tool_text,
+				);
+				super::visit_json_at(
+					call,
+					&["custom", "input"],
+					ContentScope::ToolInput,
+					&mut tool_text,
+				);
 			}
 			super::visit_json_at(
 				&mut msg.rest,
 				&["function_call", "arguments"],
 				ContentScope::ToolInput,
-				f,
+				&mut tool_text,
 			);
 		}
 	}
@@ -811,13 +857,13 @@ pub mod typed {
 
 	use std::collections::HashMap;
 
+	use agent_core::strng::Strng;
 	use async_openai::types::chat::{ChatChoiceLogprobs, ChatCompletionResponseMessageAudio};
 	#[allow(deprecated)]
 	#[allow(deprecated_in_future)]
 	pub use async_openai::types::chat::{
 		ChatCompletionAudio, ChatCompletionFunctionCall, ChatCompletionFunctions,
-		ChatCompletionMessageCustomToolCall, ChatCompletionMessageToolCallChunk,
-		ChatCompletionNamedToolChoice as NamedToolChoice,
+		ChatCompletionMessageCustomToolCall, ChatCompletionNamedToolChoice as NamedToolChoice,
 		ChatCompletionRequestAssistantMessageAudio as RequestAssistantMessageAudio,
 		ChatCompletionRequestAssistantMessageContent as RequestAssistantMessageContent,
 		ChatCompletionRequestAssistantMessageContentPart as RequestAssistantMessageContentPart,
@@ -825,6 +871,7 @@ pub mod typed {
 		ChatCompletionRequestDeveloperMessageContent as RequestDeveloperMessageContent,
 		ChatCompletionRequestDeveloperMessageContentPart as RequestDeveloperMessageContentPart,
 		ChatCompletionRequestFunctionMessage as RequestFunctionMessage,
+		ChatCompletionRequestMessageContentPartFile as RequestMessageContentPartFile,
 		ChatCompletionRequestMessageContentPartImage as RequestMessageContentPartImage,
 		ChatCompletionRequestMessageContentPartText as RequestMessageContentPartText,
 		ChatCompletionRequestSystemMessage as RequestSystemMessage,
@@ -838,11 +885,11 @@ pub mod typed {
 		ChatCompletionRequestUserMessageContentPart as RequestUserMessageContentPart,
 		ChatCompletionStreamOptions as StreamOptions, ChatCompletionTool as FunctionTool,
 		ChatCompletionToolChoiceOption as ToolChoiceOption, ChatCompletionToolChoiceOption,
-		ChatCompletionTools as Tool, FinishReason, FunctionCall, FunctionCallStream, FunctionName,
-		FunctionObject, FunctionType, ImageUrl, PredictionContent, PromptCacheBreakpointParam,
-		PromptCacheBreakpointParamMode, ReasoningEffort, ResponseFormat, ResponseFormatJsonSchema,
-		ResponseModalities as ChatCompletionModalities, Role, StopConfiguration as Stop,
-		ToolChoiceOptions, WebSearchOptions,
+		ChatCompletionTools as Tool, FileObject, FinishReason, FunctionCall, FunctionCallStream,
+		FunctionName, FunctionObject, FunctionType, ImageUrl, PredictionContent,
+		PromptCacheBreakpointParam, PromptCacheBreakpointParamMode, ReasoningEffort, ResponseFormat,
+		ResponseFormatJsonSchema, ResponseModalities as ChatCompletionModalities, Role,
+		StopConfiguration as Stop, ToolChoiceOptions, WebSearchOptions,
 	};
 	use serde::{Deserialize, Serialize};
 
@@ -883,6 +930,33 @@ pub mod typed {
 					thought_signature: Some(signature),
 				}),
 			});
+		}
+	}
+
+	/// A tool call delta of a streamed response. Gemini's OpenAI-compatible endpoint sends the
+	/// thought signature in `extra_content` on the call's first delta.
+	#[derive(Debug, Serialize, Deserialize, Default, Clone, PartialEq)]
+	pub struct ChatCompletionMessageToolCallChunk {
+		pub index: u32,
+		#[serde(skip_serializing_if = "Option::is_none")]
+		pub id: Option<String>,
+		#[serde(skip_serializing_if = "Option::is_none")]
+		pub r#type: Option<FunctionType>,
+		#[serde(skip_serializing_if = "Option::is_none")]
+		pub function: Option<FunctionCallStream>,
+		#[serde(default, skip_serializing_if = "Option::is_none")]
+		pub extra_content: Option<ExtraContent>,
+	}
+
+	impl ChatCompletionMessageToolCallChunk {
+		pub fn thought_signature(&self) -> Option<&str> {
+			self
+				.extra_content
+				.as_ref()?
+				.google
+				.as_ref()?
+				.thought_signature
+				.as_deref()
 		}
 	}
 
@@ -954,7 +1028,7 @@ pub mod typed {
 		pub model: String,
 		/// The service tier used for processing the request. This field is only included if the `service_tier` parameter is specified in the request.
 		#[serde(skip_serializing_if = "Option::is_none")]
-		pub service_tier: Option<String>,
+		pub service_tier: Option<ServiceTier>,
 		/// This fingerprint represents the backend configuration that the model runs with.
 		///
 		/// Can be used in conjunction with the `seed` request parameter to understand when backend changes have been made that might impact determinism.
@@ -965,6 +1039,16 @@ pub mod typed {
 		#[serde(default, skip_serializing_if = "String::is_empty")]
 		pub object: String,
 		pub usage: Option<Usage>,
+	}
+
+	impl Response {
+		pub fn finish_reasons(&self) -> Option<Vec<Strng>> {
+			crate::types::finish_reasons(self.choices.iter().map(|c| {
+				c.finish_reason
+					.as_ref()
+					.and_then(crate::types::serialize_str)
+			}))
+		}
 	}
 
 	#[derive(Default, Debug, Deserialize, Clone, Serialize)]
@@ -1055,7 +1139,7 @@ pub mod typed {
 		#[serde(default)]
 		pub model: String,
 		/// The service tier used for processing the request. This field is only included if the `service_tier` parameter is specified in the request.
-		pub service_tier: Option<String>,
+		pub service_tier: Option<ServiceTier>,
 		/// This fingerprint represents the backend configuration that the model runs with.
 		/// Can be used in conjunction with the `seed` request parameter to understand when backend changes have been made that might impact determinism.
 		pub system_fingerprint: Option<String>,
@@ -1236,7 +1320,60 @@ pub mod typed {
 		pub extra: Option<serde_json::Value>,
 	}
 
-	#[derive(Clone, Debug, Serialize, Deserialize)]
+	/// Chat Completions `service_tier`, in requests and replies.
+	#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+	#[serde(from = "String", into = "String")]
+	pub enum ServiceTier {
+		Auto,
+		Default,
+		Flex,
+		Scale,
+		Priority,
+		Fast,
+		Ultrafast,
+		Unknown(String),
+	}
+
+	impl ServiceTier {
+		pub fn as_str(&self) -> &str {
+			match self {
+				ServiceTier::Auto => "auto",
+				ServiceTier::Default => "default",
+				ServiceTier::Flex => "flex",
+				ServiceTier::Scale => "scale",
+				ServiceTier::Priority => "priority",
+				ServiceTier::Fast => "fast",
+				ServiceTier::Ultrafast => "ultrafast",
+				ServiceTier::Unknown(tier) => tier,
+			}
+		}
+	}
+
+	impl From<String> for ServiceTier {
+		fn from(tier: String) -> Self {
+			match tier.as_str() {
+				"auto" => ServiceTier::Auto,
+				"default" => ServiceTier::Default,
+				"flex" => ServiceTier::Flex,
+				"scale" => ServiceTier::Scale,
+				"priority" => ServiceTier::Priority,
+				"fast" => ServiceTier::Fast,
+				"ultrafast" => ServiceTier::Ultrafast,
+				_ => ServiceTier::Unknown(tier),
+			}
+		}
+	}
+
+	impl From<ServiceTier> for String {
+		fn from(tier: ServiceTier) -> Self {
+			match tier {
+				ServiceTier::Unknown(tier) => tier,
+				known => known.as_str().to_string(),
+			}
+		}
+	}
+
+	#[derive(Clone, Debug, Serialize, Deserialize, Default)]
 	pub struct Request {
 		/// A list of messages comprising the conversation so far. Depending on the [model](https://platform.openai.com/docs/models) you use, different message types (modalities) are supported, like [text](https://platform.openai.com/docs/guides/text-generation), [images](https://platform.openai.com/docs/guides/vision), and [audio](https://platform.openai.com/docs/guides/audio).
 		pub messages: Vec<RequestMessage>, // min: 1
@@ -1350,7 +1487,7 @@ pub mod typed {
 		///
 		/// When this parameter is set, the response body will include the `service_tier` utilized.
 		#[serde(skip_serializing_if = "Option::is_none")]
-		pub service_tier: Option<String>,
+		pub service_tier: Option<ServiceTier>,
 
 		/// Up to 4 sequences where the API will stop generating further tokens.
 		#[serde(skip_serializing_if = "Option::is_none")]
@@ -1465,31 +1602,6 @@ pub mod typed {
 		pub event_id: Option<String>,
 	}
 
-	/// Google's OpenAI-compatible shim (Gemini API and Vertex AI) return errors
-	/// following the standard Google Cloud error model, but consistently wrap
-	/// them in a JSON array when returned from the Vertex AI shim.
-	///
-	/// For the official Google Cloud error model, see:
-	/// https://cloud.google.com/apis/design/errors#http_mapping
-	///
-	/// For the observed non-standard array-wrapping behavior in the OpenAI shim, see:
-	/// https://github.com/openai/openai-node/issues/1734
-	#[derive(Debug, Deserialize, Serialize)]
-	pub struct GoogleErrorResponse {
-		pub error: GoogleError,
-	}
-
-	#[derive(Debug, Deserialize, Serialize)]
-	pub struct GoogleError {
-		/// The numeric error code (e.g. 400).
-		pub code: i32,
-		/// The human-readable error message.
-		pub message: String,
-		/// The programmatic error status (e.g. "INVALID_ARGUMENT", "RESOURCE_EXHAUSTED").
-		#[serde(default)]
-		pub status: Option<String>,
-	}
-
 	#[allow(dead_code)]
 	pub fn message_text(msg: &RequestMessage) -> Option<&str> {
 		// All of these types support Vec<Text>... show we support those?
@@ -1533,6 +1645,59 @@ pub mod typed {
 				Some(Stop::StringArray(s)) => s.clone(),
 				_ => vec![],
 			}
+		}
+
+		pub fn replace_original_image_detail_with_high(&mut self) {
+			use async_openai::types::chat::ImageDetail;
+
+			for message in &mut self.messages {
+				let RequestMessage::User(RequestUserMessage {
+					content: RequestUserMessageContent::Array(parts),
+					..
+				}) = message
+				else {
+					continue;
+				};
+				for part in parts {
+					if let RequestUserMessageContentPart::ImageUrl(image) = part
+						&& image.image_url.detail == Some(ImageDetail::Original)
+					{
+						image.image_url.detail = Some(ImageDetail::High);
+					}
+				}
+			}
+		}
+
+		pub fn send_files_as_image_urls(&mut self) -> Result<(), crate::AIError> {
+			for message in &mut self.messages {
+				let RequestMessage::User(RequestUserMessage {
+					content: RequestUserMessageContent::Array(parts),
+					..
+				}) = message
+				else {
+					continue;
+				};
+				for part in parts {
+					let RequestUserMessageContentPart::File(file) = part else {
+						continue;
+					};
+					let url = file
+						.file
+						.file_data
+						.take()
+						.filter(|data| data.starts_with("data:"))
+						.ok_or_else(|| {
+							crate::AIError::UnsupportedConversion(agent_core::strng::literal!(
+								"this provider reads files only from a data URL in file_data"
+							))
+						})?;
+					*part = RequestUserMessageContentPart::ImageUrl(RequestMessageContentPartImage {
+						image_url: ImageUrl { url, detail: None },
+						prompt_cache_breakpoint: file.prompt_cache_breakpoint.take(),
+					});
+				}
+			}
+			Ok(())
 		}
 
 		/// Remove `extra_content` (Gemini thought signatures) from replayed tool calls,

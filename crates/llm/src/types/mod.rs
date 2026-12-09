@@ -96,6 +96,7 @@ pub trait ResponseType: Send + Sync {
 	) -> anyhow::Result<()>;
 	fn serialize(&self) -> serde_json::Result<Vec<u8>>;
 	fn visit_text_mut(&mut self, f: &mut dyn FnMut(ResponseText, &mut String));
+	fn log_client_tool_calls(&mut self) {}
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -109,6 +110,32 @@ impl From<ContentScope> for ResponseText {
 		Self {
 			scope,
 			signed: false,
+		}
+	}
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RequestText {
+	pub scope: ContentScope,
+	// allows associating a RequestText to the index of the message in the
+	// simplified view of the request message list `RequestType::get_messages()`
+	pub get_messages_idx: Option<usize>,
+}
+
+impl RequestText {
+	pub(crate) fn in_message(scope: ContentScope, message: usize) -> Self {
+		Self {
+			scope,
+			get_messages_idx: Some(message),
+		}
+	}
+}
+
+impl From<ContentScope> for RequestText {
+	fn from(scope: ContentScope) -> Self {
+		Self {
+			scope,
+			get_messages_idx: None,
 		}
 	}
 }
@@ -250,7 +277,7 @@ pub trait RequestType: Send + Sync {
 	}
 	fn set_messages(&mut self, messages: Vec<SimpleChatCompletionMessage>);
 	fn to_value(&self) -> serde_json::Result<serde_json::Value>;
-	fn visit_text_mut(&mut self, f: &mut dyn FnMut(ContentScope, &mut String));
+	fn visit_text_mut(&mut self, f: &mut dyn FnMut(RequestText, &mut String));
 }
 
 /// Scan runs of consecutive text parts as one `sep`-joined string: `[t1, t2, img, t3]` scans
@@ -295,6 +322,10 @@ pub(crate) fn scan_text_runs<T>(
 		f(&mut joined);
 		if joined == original {
 			i = end;
+			continue;
+		}
+		if joined.is_empty() {
+			parts.drain(i..end);
 			continue;
 		}
 
@@ -555,6 +586,29 @@ impl OutputMessage {
 	}
 }
 
+fn logged_tool_arguments(raw: &str) -> serde_json::Value {
+	match serde_json::from_str(raw) {
+		Ok(arguments) => arguments,
+		Err(_) if raw.trim().is_empty() => serde_json::Value::Object(serde_json::Map::new()),
+		Err(_) => serde_json::Value::String(raw.to_owned()),
+	}
+}
+
 pub fn serialize_str<T: Serialize>(value: &T) -> Option<Strng> {
 	serde_json::to_value(value).ok()?.as_str().map(Into::into)
+}
+
+pub(crate) fn finish_reasons<S: AsRef<str>>(
+	reasons: impl IntoIterator<Item = Option<S>>,
+) -> Option<Vec<Strng>> {
+	let reasons: Vec<Option<S>> = reasons.into_iter().collect();
+	reasons.iter().any(Option::is_some).then(|| {
+		reasons
+			.iter()
+			.map(|r| match r {
+				Some(r) => strng::new(r),
+				None => strng::literal!("error"),
+			})
+			.collect()
+	})
 }

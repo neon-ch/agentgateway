@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"strings"
 
-	chartv2 "helm.sh/helm/v4/pkg/chart/v2"
 	"istio.io/istio/pkg/kube/kclient"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -22,7 +21,6 @@ import (
 	agwplugins "github.com/agentgateway/agentgateway/controller/pkg/agentgateway/plugins"
 	"github.com/agentgateway/agentgateway/controller/pkg/apiclient"
 	"github.com/agentgateway/agentgateway/controller/pkg/deployer/strategicpatch"
-	"github.com/agentgateway/agentgateway/controller/pkg/helm"
 )
 
 // Inputs is the set of options used to configure gateway/inference pool deployment.
@@ -45,9 +43,10 @@ type InMemoryGatewayParametersConfig struct {
 
 var (
 	// ErrNoValidPorts is returned when no valid ports are found for the Gateway
-	ErrNoValidPorts = errors.New("no valid ports")
+	ErrNoValidPorts        = errors.New("no valid ports")
+	ErrResourceUnavailable = errors.New("required resource unavailable")
 	// ErrSessionKey is returned when the Gateway's managed session key Secret cannot be read or created
-	ErrSessionKey = errors.New("session key unavailable")
+	ErrSessionKey = fmt.Errorf("%w: session key unavailable", ErrResourceUnavailable)
 )
 
 const sessionKeyChecksumAnnotation = "checksum/session-key"
@@ -86,10 +85,6 @@ func (gp *GatewayParameters) GetAgentgatewayParametersClient() kclient.Client[*a
 		return gp.agwHelmValuesGenerator.agwParamClient
 	}
 	return nil
-}
-
-func LoadAgentgatewayChart() (*chartv2.Chart, error) {
-	return loadChart(helm.AgentgatewayHelmChart)
 }
 
 func (gp *GatewayParameters) GetValues(ctx context.Context, obj client.Object) (map[string]any, error) {

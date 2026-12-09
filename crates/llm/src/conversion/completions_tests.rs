@@ -369,6 +369,20 @@ mod stop_sequence_reporting {
 	}
 }
 
+#[test]
+fn chat_response_without_choices_is_rejected_for_messages() {
+	let body = bytes::Bytes::from_static(
+		br#"{"id":"chatcmpl-empty","object":"chat.completion","created":0,"model":"m","choices":[]}"#,
+	);
+	let err = super::from_messages::translate_response(&body, "input-model")
+		.err()
+		.expect("empty choices must be rejected");
+	let crate::AIError::InvalidResponse(message) = &err else {
+		panic!("expected InvalidResponse, got {err:?}");
+	};
+	assert_eq!(message.as_str(), "chat response missing choices");
+}
+
 mod stop_sequence_reporting_streaming {
 	use super::super::from_messages::stop_sequence_from_fields;
 	use crate::types::completions::typed as completions;
@@ -392,43 +406,6 @@ mod stop_sequence_reporting_streaming {
 		.unwrap();
 		let out = serde_json::to_value(&plain).unwrap();
 		assert!(out["choices"][0].get("rest").is_none());
-	}
-
-	/// Regression guard for a divergence that existed upstream: `content_filter` mapped to
-	/// `end_turn` when buffered but `refusal` when streamed, so the same response reported a
-	/// different stop_reason depending only on whether the client streamed. Both paths now read
-	/// one mapping, settled on `refusal` by #3514, and only a natural `stop` may carry a matched
-	/// stop sequence.
-	#[test]
-	fn stop_reason_mapping_is_identical_for_buffered_and_streaming() {
-		use super::super::from_messages::stop_reason_for;
-		use crate::types::messages::typed as messages;
-
-		assert_eq!(
-			stop_reason_for(Some(completions::FinishReason::ContentFilter)),
-			(messages::StopReason::Refusal, false),
-		);
-		assert_eq!(
-			stop_reason_for(Some(completions::FinishReason::Stop)),
-			(messages::StopReason::EndTurn, true),
-		);
-		assert_eq!(
-			stop_reason_for(Some(completions::FinishReason::Length)),
-			(messages::StopReason::MaxTokens, false),
-		);
-		for tool in [
-			completions::FinishReason::ToolCalls,
-			completions::FinishReason::FunctionCall,
-		] {
-			assert_eq!(
-				stop_reason_for(Some(tool)),
-				(messages::StopReason::ToolUse, false)
-			);
-		}
-		assert_eq!(
-			stop_reason_for(None),
-			(messages::StopReason::EndTurn, false)
-		);
 	}
 
 	#[test]

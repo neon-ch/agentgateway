@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use agent_core::strng;
 use itertools::Itertools;
-use openapiv3::OpenAPI;
 use rmcp::RoleClient;
 use rmcp::model::{ClientJsonRpcMessage, InitializeRequestParams, RequestId};
 use rmcp::service::RunningService;
@@ -794,6 +793,55 @@ async fn list_tools_follows_gateway_cursor() {
 }
 
 #[tokio::test]
+async fn list_cache_follows_server_hints_and_fallback() {
+	use std::sync::atomic::Ordering;
+	let (public, public_lists) =
+		mock_caching_streamable_http_server(Some((60_000, rmcp::model::CacheScope::Public))).await;
+	let (fallback, fallback_lists) =
+		mock_caching_streamable_http_server(Some((0, rmcp::model::CacheScope::Private))).await;
+	let (plain, plain_lists) = mock_caching_streamable_http_server(None).await;
+	let t = setup_proxy_test("{}")
+		.unwrap()
+		.with_multiplex_mcp_backend_list_caches(
+			"mcp",
+			vec![
+				("public", public.addr, false),
+				("fallback", fallback.addr, false),
+				("plain", plain.addr, false),
+			],
+			vec![
+				None,
+				Some(crate::types::agent::McpListCache {
+					ttl: std::time::Duration::from_secs(60),
+					key: Arc::new(crate::cel::Expression::new_strict("'all'").unwrap()),
+				}),
+			],
+		)
+		.with_bind(simple_bind())
+		.with_route(basic_named_route(strng::new("/mcp")));
+	let io = t.serve_real_listener(BIND_KEY).await;
+	let client = mcp_streamable_client(io).await;
+
+	for _ in 0..2 {
+		let first = client.list_tools(None).await.unwrap();
+		let cursor = first.next_cursor.expect("gateway must preserve pagination");
+		let second = client
+			.list_tools(Some(
+				rmcp::model::PaginatedRequestParams::default().with_cursor(Some(cursor)),
+			))
+			.await
+			.unwrap();
+		assert!(second.next_cursor.is_none());
+		assert_eq!(first.tools.len() + second.tools.len(), 6);
+	}
+	// One fetch per page for the cached targets; the uncached target is listed on every walk.
+	assert_eq!(public_lists.load(Ordering::SeqCst), 2);
+	assert_eq!(fallback_lists.load(Ordering::SeqCst), 2);
+	assert_eq!(plain_lists.load(Ordering::SeqCst), 4);
+	client.cancel().await.unwrap();
+}
+
+#[tokio::test]
 async fn multiplex_never_prefix_resolves_names_on_later_pages() {
 	let paging = mock_paging_streamable_http_server().await;
 	let other = mock_streamable_http_server(true).await;
@@ -1193,7 +1241,7 @@ async fn upstream_delete_status_handling() {
 }
 
 #[tokio::test]
-async fn delete_on_replica_without_session_closes_upstream_session() {
+async fn replica_without_session_resumes_get_and_delete() {
 	let mock = mock_streamable_http_server(true).await;
 	let (_bind_a, io_a) = setup_proxy(&mock, true, false).await;
 	let (_bind_b, io_b) = setup_proxy(&mock, true, false).await;
@@ -1237,6 +1285,17 @@ async fn delete_on_replica_without_session_closes_upstream_session() {
 		.session
 		.clone()
 		.expect("stateful upstream should assign a session id");
+
+	let get = client
+		.get(format!("http://{io_b}/mcp"))
+		.header("accept", "text/event-stream")
+		.header("mcp-session-id", &session_id)
+		.header("mcp-protocol-version", "2025-06-18")
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(get.status(), reqwest::StatusCode::OK);
+	drop(get);
 
 	let delete = client
 		.delete(format!("http://{io_b}/mcp"))
@@ -1351,6 +1410,90 @@ async fn stateless_vnext_tools_list_reaches_upstream() {
 	assert!(
 		text.contains("echo"),
 		"expected the upstream tools, got {text}"
+	);
+}
+
+fn modern_tools_list(client: &reqwest::Client, io: SocketAddr) -> reqwest::RequestBuilder {
+	let body = serde_json::json!({
+		"jsonrpc": "2.0",
+		"id": 1,
+		"method": "tools/list",
+		"params": {
+			"_meta": {
+				"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+				"io.modelcontextprotocol/clientInfo": {"name": "probe-client", "version": "0"},
+				"io.modelcontextprotocol/clientCapabilities": {}
+			}
+		}
+	});
+	mcp_json_post(client, &format!("http://{io}/mcp"), &body)
+		.header("mcp-protocol-version", "2026-07-28")
+		.header("mcp-method", "tools/list")
+}
+
+#[tokio::test]
+async fn retry_policy_retries_mcp_transport_failure() {
+	let mock = mock_streamable_http_server(false).await;
+	// Closes the first upstream connection, relays the rest to the mock.
+	let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = listener.local_addr().unwrap();
+	let mock_addr = mock.addr;
+	tokio::spawn(async move {
+		drop(listener.accept().await.unwrap());
+		loop {
+			let (mut inbound, _) = listener.accept().await.unwrap();
+			tokio::spawn(async move {
+				let mut upstream = tokio::net::TcpStream::connect(mock_addr).await.unwrap();
+				let _ = tokio::io::copy_bidirectional(&mut inbound, &mut upstream).await;
+			});
+		}
+	});
+
+	let mut t = setup_proxy_test("{}")
+		.unwrap()
+		.with_mcp_backend(addr, false, false)
+		.with_bind(simple_bind())
+		.with_route(basic_route(addr));
+	t.attach_route_policy(serde_json::json!({"retry": {"attempts": 1}}))
+		.await;
+	let io = t.serve_real_listener(BIND_KEY).await;
+
+	let resp = modern_tools_list(&reqwest::Client::new(), io)
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(resp.status(), reqwest::StatusCode::OK);
+	let text = resp.text().await.unwrap();
+	assert!(
+		text.contains("echo"),
+		"expected the upstream tools, got {text}"
+	);
+}
+
+#[tokio::test]
+async fn mcp_transport_failure_without_retry_is_jsonrpc_error() {
+	let down = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+	let addr = down.local_addr().unwrap();
+	drop(down);
+	let t = setup_proxy_test("{}")
+		.unwrap()
+		.with_mcp_backend(addr, false, false)
+		.with_bind(simple_bind())
+		.with_route(basic_route(addr));
+	let io = t.serve_real_listener(BIND_KEY).await;
+
+	let resp = modern_tools_list(&reqwest::Client::new(), io)
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(resp.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+	let json: serde_json::Value = resp.json().await.unwrap();
+	assert!(
+		is_json_subset(
+			&serde_json::json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32603}}),
+			&json
+		),
+		"unexpected body: {json}"
 	);
 }
 
@@ -2124,6 +2267,52 @@ fn mcp_initialize_body() -> serde_json::Value {
 }
 
 #[tokio::test]
+async fn oauth_paths_do_not_fall_through_to_mcp() {
+	let mock = mock_streamable_http_server(true).await;
+	let (mut bind, io) = setup_proxy(&mock, true, false).await;
+	let client = reqwest::Client::new();
+
+	let response = mcp_json_post(
+		&client,
+		&format!("http://{io}/mcp/client-registration"),
+		&mcp_initialize_body(),
+	)
+	.send()
+	.await
+	.unwrap();
+	assert_eq!(response.status(), reqwest::StatusCode::OK);
+
+	for path in [
+		"/.well-known/oauth-authorization-server/mcp/client-registration",
+		"/.well-known/oauth-protected-resource/mcp",
+		"/.well-known/oauth-authorization-server/mcp",
+	] {
+		let response = mcp_json_post(
+			&client,
+			&format!("http://{io}{path}"),
+			&serde_json::json!({}),
+		)
+		.send()
+		.await
+		.unwrap();
+		assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND, "{path}");
+	}
+
+	bind
+		.attach_route_policy(serde_json::json!({"urlRewrite": {"path": {"full": "/mcp"}}}))
+		.await;
+	let response = mcp_json_post(
+		&client,
+		&format!("http://{io}/.well-known/oauth-protected-resource/mcp"),
+		&serde_json::json!({}),
+	)
+	.send()
+	.await
+	.unwrap();
+	assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
 async fn streamable_http_post_accepts_comma_separated_accept_header() {
 	let mock = mock_streamable_http_server(true).await;
 	let (_bind, io) = setup_proxy(&mock, true, false).await;
@@ -2623,6 +2812,264 @@ async fn modern_unknown_method_without_meta_returns_404() {
 		),
 		"unexpected body: {json}"
 	);
+}
+
+// Includes `_meta` at every level, which must survive the round trip.
+fn skills_result(method: &str) -> serde_json::Value {
+	let skill = |name: &str| {
+		serde_json::json!({
+			"uri": format!("skill://{name}/SKILL.md"),
+			"frontmatter": {"name": name, "description": "A skill.", "license": "MIT"},
+			"resources": [
+				{"uri": format!("skill://{name}/SKILL.md"), "digest": "sha256:d248", "size": 149},
+				{"uri": format!("skill://{name}/references/checklist.md"), "digest": "sha256:dbab", "size": 65},
+				{"uri": format!("skill://{name}/references/private.md"), "digest": "sha256:91c0", "size": 12}
+			],
+			"_meta": {"example.com/owner": "team-a"}
+		})
+	};
+	match method {
+		"skills/list" => serde_json::json!({
+			// Negative TTLs are invalid but seen in practice; the gateway replaces cache hints anyway.
+			"resultType": "complete", "skills": [skill("code-review"), skill("secret")],
+			"nextCursor": "page2", "ttlMs": -1, "cacheScope": "public",
+			"_meta": {"example.com/trace": "abc"}
+		}),
+		"skills/get" => serde_json::json!({
+			"resultType": "complete", "skill": skill("code-review"), "ttlMs": 300000, "cacheScope": "public",
+			"_meta": {"example.com/trace": "abc"}
+		}),
+		_ => serde_json::json!({
+			"resultType": "complete",
+			"resources": [
+				{"uri": "skill://code-review/references/checklist.md", "name": "checklist.md", "mimeType": "text/markdown"},
+				{"uri": "skill://code-review/references/private.md", "name": "private.md", "mimeType": "text/markdown"}
+			],
+			"ttlMs": -1
+		}),
+	}
+}
+
+#[tokio::test]
+async fn modern_skills_methods_single_target_authorization() {
+	use std::sync::atomic::{AtomicUsize, Ordering};
+
+	use crate::test_helpers::extmcpmock::{closure_mock, pass_request, pass_response};
+
+	let mock = mock_modern_streamable_http_server().await;
+	let directory_requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+	let directory_responses = Arc::new(AtomicUsize::new(0));
+	let guardrails = closure_mock(
+		{
+			let requests = directory_requests.clone();
+			move |req| {
+				requests.lock().unwrap().push(req.mcp_request.clone());
+				pass_request()
+			}
+		},
+		{
+			let responses = directory_responses.clone();
+			move |_| {
+				responses.fetch_add(1, Ordering::Relaxed);
+				pass_response()
+			}
+		},
+	)
+	.spawn()
+	.await;
+	let directory_guardrails = guardrails_test_support::policy_with(
+		guardrails.address,
+		crate::mcp::guardrails::FailureMode::FailClosed,
+		[(
+			"resources/directory/read".to_string(),
+			crate::mcp::guardrails::Phase::Full,
+		)]
+		.into(),
+		Default::default(),
+	);
+	let deny_secret = McpAuthorization::new(RuleSet::new(PolicySet::new(
+		vec![],
+		vec![Arc::new(
+			cel::Expression::new_strict(
+				r#"mcp.resource.name.startsWith("skill://secret/") || mcp.resource.name.endsWith("/private.md")"#,
+			)
+			.unwrap(),
+		)],
+		vec![],
+	)));
+	let (_bind, io) = setup_proxy_policies(
+		&mock,
+		true,
+		false,
+		vec![
+			BackendTrafficPolicy::McpAuthorization(deny_secret),
+			directory_guardrails,
+		],
+	)
+	.await;
+	let client = reqwest::Client::new();
+	let url = format!("http://{io}/mcp");
+	let send = |method: &'static str, mut params: serde_json::Value| {
+		params["_meta"] = modern_meta();
+		let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+		let req = mcp_json_post(&client, &url, &body)
+			.header("mcp-protocol-version", "2026-07-28")
+			.header("mcp-method", method);
+		async move { read_response_message(req.send().await.unwrap()).await }
+	};
+
+	// The upstream serves `skills_result`: skills `code-review` and `secret`, each with a
+	// `references/private.md`. Everything the deny rule matches disappears, and cache hints
+	// become private because the result is now specific to this caller.
+	let list = send("skills/list", serde_json::json!({"cursor": "page1"})).await;
+	assert_eq!(
+		list["result"],
+		serde_json::json!({
+			"resultType": "complete",
+			// `secret` skill is dropped
+			"skills": [{
+				"uri": "skill://code-review/SKILL.md",
+				"frontmatter": {"name": "code-review", "description": "A skill.", "license": "MIT"},
+				// `references/private.md` is dropped from the manifest
+				"resources": [
+					{"uri": "skill://code-review/SKILL.md", "digest": "sha256:d248", "size": 149},
+					{"uri": "skill://code-review/references/checklist.md", "digest": "sha256:dbab", "size": 65}
+				],
+				"_meta": {"example.com/owner": "team-a"}
+			}],
+			"nextCursor": "page2",
+			"ttlMs": 0,
+			"cacheScope": "private",
+			"_meta": {"example.com/trace": "abc"}
+		})
+	);
+
+	let get = send(
+		"skills/get",
+		serde_json::json!({"uri": "skill://code-review/SKILL.md"}),
+	)
+	.await;
+	assert_eq!(
+		get["result"],
+		serde_json::json!({
+			"resultType": "complete",
+			"skill": {
+				"uri": "skill://code-review/SKILL.md",
+				"frontmatter": {"name": "code-review", "description": "A skill.", "license": "MIT"},
+				// `references/private.md` is dropped from the manifest
+				"resources": [
+					{"uri": "skill://code-review/SKILL.md", "digest": "sha256:d248", "size": 149},
+					{"uri": "skill://code-review/references/checklist.md", "digest": "sha256:dbab", "size": 65}
+				],
+				"_meta": {"example.com/owner": "team-a"}
+			},
+			"ttlMs": 0,
+			"cacheScope": "private",
+			"_meta": {"example.com/trace": "abc"}
+		})
+	);
+
+	// A denied skill cannot be fetched directly.
+	let denied = send(
+		"skills/get",
+		serde_json::json!({"uri": "skill://secret/SKILL.md"}),
+	)
+	.await;
+	assert_eq!(denied["error"]["code"], -32602, "{denied}");
+
+	// The directory itself is allowed; `private.md` is dropped from its entries.
+	let dir = send(
+		"resources/directory/read",
+		serde_json::json!({"uri": "skill://code-review/references"}),
+	)
+	.await;
+	assert_eq!(
+		dir["result"],
+		serde_json::json!({
+			"resultType": "complete",
+			"resources": [
+				{"uri": "skill://code-review/references/checklist.md", "name": "checklist.md", "mimeType": "text/markdown"}
+			],
+			"ttlMs": 0,
+			"cacheScope": "private"
+		})
+	);
+
+	// The guardrails hook sees the directory read once per phase, with typed params.
+	let requests = directory_requests.lock().unwrap();
+	assert_eq!(requests.len(), 1);
+	let params: serde_json::Value = serde_json::from_slice(requests[0].as_deref().unwrap()).unwrap();
+	assert_eq!(params["uri"], "skill://code-review/references");
+	assert_eq!(directory_responses.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn modern_skills_methods_multiple_targets() {
+	let alpha = mock_modern_streamable_http_server().await;
+	let beta = mock_modern_streamable_http_server().await;
+	let (other, _) = mock_mrtr_streamable_http_server().await;
+	let t = never_prefix_proxy(
+		vec![
+			("alpha", alpha.addr, false),
+			("beta", beta.addr, false),
+			("other", other.addr, false),
+		],
+		false,
+	);
+	let io = t.serve_real_listener(BIND_KEY).await;
+	let client = reqwest::Client::new();
+	let url = format!("http://{io}/mcp");
+	let send = |method: &'static str, mut params: serde_json::Value| {
+		params["_meta"] = modern_meta();
+		let body = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+		let mut req = mcp_json_post(&client, &url, &body)
+			.header("mcp-protocol-version", "2026-07-28")
+			.header("mcp-method", method);
+		if method == "resources/read" {
+			req = req.header("mcp-name", body["params"]["uri"].as_str().unwrap());
+		}
+		async move { read_response_message(req.send().await.unwrap()).await }
+	};
+
+	let list = send("skills/list", serde_json::json!({})).await;
+	let skills = list["result"]["skills"].as_array().unwrap();
+	assert_eq!(skills.len(), 4);
+	assert_eq!(list["result"]["ttlMs"], 0);
+	assert_eq!(list["result"]["cacheScope"], "private");
+	for target in ["alpha", "beta"] {
+		let uri = format!("skill://{target}/code-review/SKILL.md");
+		let skill = skills.iter().find(|skill| skill["uri"] == uri).unwrap();
+		assert_eq!(skill["frontmatter"]["name"], "code-review");
+		assert_eq!(skill["resources"][0]["uri"], uri);
+		assert_eq!(
+			skill["resources"][1]["uri"],
+			format!("skill://{target}/code-review/references/checklist.md")
+		);
+		assert_eq!(skill["resources"][1]["digest"], "sha256:dbab");
+
+		let params = serde_json::json!({"uri": uri});
+		let get = send("skills/get", params.clone()).await;
+		assert_eq!(&get["result"]["skill"], skill);
+		let read = send("resources/read", params).await;
+		assert_eq!(read["result"]["contents"][0]["uri"], uri);
+	}
+	let dir = send(
+		"resources/directory/read",
+		serde_json::json!({
+			"uri": "skill://beta/code-review/references"
+		}),
+	)
+	.await;
+	assert_eq!(
+		dir["result"]["resources"][0]["uri"],
+		"skill://beta/code-review/references/checklist.md"
+	);
+
+	let cursor = list["result"]["nextCursor"].as_str().unwrap();
+	assert_ne!(cursor, "page2");
+	let next = send("skills/list", serde_json::json!({"cursor": cursor})).await;
+	assert_eq!(next["result"]["skills"], serde_json::json!([]));
+	assert!(next["result"].get("nextCursor").is_none());
 }
 
 #[tokio::test]
@@ -3535,6 +3982,78 @@ async fn stateful_session_reuse_applies_route_guardrails() {
 	let msg = read_response_message(reused).await;
 	assert_eq!(msg["result"]["isError"], true, "{msg}");
 	assert_eq!(msg["result"]["content"][0]["text"], "denied by route b");
+}
+
+// `streamable` sessions are rebuilt from the session ID; `sse` sessions are held in memory.
+#[rstest::rstest]
+#[case::streamable(false)]
+#[case::sse(true)]
+#[tokio::test]
+async fn stateful_session_reuse_applies_route_backend_policies(#[case] legacy_sse: bool) {
+	let mock = if legacy_sse {
+		mock_sse_server().await
+	} else {
+		mock_streamable_http_server(true).await
+	};
+	let backend = strng::format!("/{}", mock.addr);
+	let deny_all = crate::types::agent::Authorization(Arc::new(RuleSet::new(PolicySet::new(
+		vec![],
+		vec![Arc::new(cel::Expression::new_strict("true").unwrap())],
+		vec![],
+	))));
+
+	let mut route_a = basic_named_route(backend.clone());
+	route_a.key = "route-a".into();
+	route_a.name.name = "route-a".into();
+	route_a.matches[0].path = crate::types::agent::PathMatch::Exact("/a".into());
+	let mut route_b = basic_named_route(backend);
+	route_b.key = "route-b".into();
+	route_b.name.name = "route-b".into();
+	route_b.matches[0].path = crate::types::agent::PathMatch::Exact("/b".into());
+	route_b.backends[0].inline_policies = vec![BackendTrafficPolicy::Authorization(deny_all)];
+
+	let t = setup_proxy_test("{}")
+		.unwrap()
+		.with_mcp_backend(mock.addr, true, legacy_sse)
+		.with_bind(simple_bind())
+		.with_route(route_a)
+		.with_route(route_b);
+	let io = t.serve_real_listener(BIND_KEY).await;
+	let client = reqwest::Client::new();
+
+	let initialize = serde_json::json!({
+		"jsonrpc": "2.0",
+		"id": 1,
+		"method": "initialize",
+		"params": {
+			"protocolVersion": "2025-06-18",
+			"capabilities": {},
+			"clientInfo": {"name": "scope-test", "version": "0"}
+		}
+	});
+	let response = mcp_json_post(&client, &format!("http://{io}/a"), &initialize)
+		.header("mcp-protocol-version", "2025-06-18")
+		.send()
+		.await
+		.unwrap();
+	assert_eq!(response.status(), reqwest::StatusCode::OK);
+	let sid = response.headers()["mcp-session-id"]
+		.to_str()
+		.unwrap()
+		.to_owned();
+
+	let list = serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+	let send = |path: &str| {
+		mcp_json_post(&client, &format!("http://{io}{path}"), &list)
+			.header("mcp-protocol-version", "2025-06-18")
+			.header("mcp-session-id", &sid)
+			.send()
+	};
+	let allowed = read_response_message(send("/a").await.unwrap()).await;
+	assert!(allowed.get("result").is_some(), "{allowed}");
+
+	let reused = send("/b").await.unwrap();
+	assert_eq!(reused.status(), reqwest::StatusCode::INTERNAL_SERVER_ERROR);
 }
 
 #[tokio::test]
@@ -5408,6 +5927,23 @@ async fn mock_streamable_http_server_with_discover_versions(
 							}
 						}]
 					}),
+					"skills/list" if body["params"]["cursor"] == "page2" => serde_json::json!({
+						"skills": [], "resultType": "complete"
+					}),
+					"skills/get" if body["params"]["uri"] == "skill://code-review/SKILL.md" => {
+						skills_result(method)
+					},
+					"resources/directory/read"
+						if body["params"]["uri"] == "skill://code-review/references" =>
+					{
+						skills_result(method)
+					},
+					"resources/read" if body["params"]["uri"] == "skill://code-review/SKILL.md" => {
+						serde_json::json!({
+							"contents": [{"uri": "skill://code-review/SKILL.md", "text": "Skill instructions"}]
+						})
+					},
+					"skills/list" => skills_result(method),
 					_ => {
 						return Ok(axum::Json(serde_json::json!({
 								"jsonrpc": "2.0",
@@ -5774,13 +6310,30 @@ async fn mock_streamable_http_server_inner(
 }
 
 async fn mock_paging_streamable_http_server() -> MockServer {
-	use mockserver::PagingServer;
+	serve_mock_handler(mockserver::PagingServer).await
+}
+
+async fn mock_caching_streamable_http_server(
+	hint: Option<(u64, rmcp::model::CacheScope)>,
+) -> (MockServer, Arc<std::sync::atomic::AtomicUsize>) {
+	let lists = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+	let server = serve_mock_handler(mockserver::CachingServer {
+		hint,
+		lists: lists.clone(),
+	})
+	.await;
+	(server, lists)
+}
+
+async fn serve_mock_handler<S: rmcp::ServerHandler + Clone + Send + Sync + 'static>(
+	handler: S,
+) -> MockServer {
 	use rmcp::transport::streamable_http_server::StreamableHttpService;
 	use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 	agent_core::telemetry::testing::setup_test_logging();
 
 	let service = StreamableHttpService::new(
-		|| Ok(PagingServer),
+		move || Ok(handler.clone()),
 		LocalSessionManager::default().into(),
 		StreamableHttpServerConfig::default()
 			.with_sse_retry(None)
@@ -6407,6 +6960,44 @@ mod mockserver {
 			}
 		}
 	}
+
+	/// Serves two pages of tools with an optional cache hint, counting `tools/list` calls.
+	#[derive(Clone)]
+	pub struct CachingServer {
+		pub hint: Option<(u64, CacheScope)>,
+		pub lists: Arc<std::sync::atomic::AtomicUsize>,
+	}
+
+	impl ServerHandler for CachingServer {
+		fn get_info(&self) -> ServerConfig {
+			ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+		}
+
+		async fn list_tools(
+			&self,
+			request: Option<PaginatedRequestParams>,
+			_: RequestContext<RoleServer>,
+		) -> Result<ListToolsResult, McpError> {
+			self.lists.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+			let schema = Arc::new(json!({"type": "object"}).as_object().cloned().unwrap());
+			let result = match request.and_then(|p| p.cursor).as_deref() {
+				None => ListToolsResult {
+					tools: vec![Tool::new("one", "page 1", schema)],
+					next_cursor: Some("page2".to_string()),
+					..Default::default()
+				},
+				Some("page2") => ListToolsResult {
+					tools: vec![Tool::new("two", "page 2", schema)],
+					..Default::default()
+				},
+				Some(_) => return Err(McpError::invalid_params("bad cursor", None)),
+			};
+			Ok(match self.hint {
+				Some((ttl, scope)) => result.with_ttl_ms(ttl).with_cache_scope(scope),
+				None => result,
+			})
+		}
+	}
 }
 
 mod legacymockserver {
@@ -6670,7 +7261,7 @@ async fn test_zero_targets_fail_closed() {
 	let client = PolicyClient::new(setup_proxy_test("{}").unwrap().pi);
 	let ctx = crate::mcp::upstream::IncomingRequestContext::empty();
 	let err =
-		crate::mcp::upstream::UpstreamGroup::new_for_request(client, backend, &ctx).unwrap_err();
+		crate::mcp::upstream::UpstreamGroup::new_for_request(client, backend, &ctx, None).unwrap_err();
 	assert!(matches!(err, crate::mcp::Error::NoBackends));
 }
 
@@ -6683,7 +7274,7 @@ async fn test_zero_targets_fail_open() {
 	};
 	let client = PolicyClient::new(setup_proxy_test("{}").unwrap().pi);
 	let ctx = crate::mcp::upstream::IncomingRequestContext::empty();
-	crate::mcp::upstream::UpstreamGroup::new_for_request(client, backend, &ctx).unwrap();
+	crate::mcp::upstream::UpstreamGroup::new_for_request(client, backend, &ctx, None).unwrap();
 }
 
 #[tokio::test]
@@ -6701,6 +7292,7 @@ async fn test_setup_partial_success_fail_open() {
 					clear_env: false,
 				},
 				backend_policies: Default::default(),
+				list_cache: Default::default(),
 				backend: None,
 			}),
 			Arc::new(McpTarget {
@@ -6713,6 +7305,7 @@ async fn test_setup_partial_success_fail_open() {
 					clear_env: false,
 				},
 				backend_policies: Default::default(),
+				list_cache: Default::default(),
 				backend: None,
 			}),
 		],
@@ -6722,7 +7315,8 @@ async fn test_setup_partial_success_fail_open() {
 	};
 	let client = PolicyClient::new(setup_proxy_test("{}").unwrap().pi);
 	let ctx = crate::mcp::upstream::IncomingRequestContext::empty();
-	let group = crate::mcp::upstream::UpstreamGroup::new_for_request(client, backend, &ctx).unwrap();
+	let group =
+		crate::mcp::upstream::UpstreamGroup::new_for_request(client, backend, &ctx, None).unwrap();
 	assert_eq!(group.size(), 1);
 }
 
@@ -6740,6 +7334,7 @@ async fn test_all_targets_fail_open_still_errors() {
 					clear_env: false,
 				},
 				backend_policies: Default::default(),
+				list_cache: Default::default(),
 				backend: None,
 			}),
 			Arc::new(McpTarget {
@@ -6752,6 +7347,7 @@ async fn test_all_targets_fail_open_still_errors() {
 					clear_env: false,
 				},
 				backend_policies: Default::default(),
+				list_cache: Default::default(),
 				backend: None,
 			}),
 		],
@@ -6762,7 +7358,7 @@ async fn test_all_targets_fail_open_still_errors() {
 	let client = PolicyClient::new(setup_proxy_test("{}").unwrap().pi);
 	let ctx = crate::mcp::upstream::IncomingRequestContext::empty();
 	let err =
-		crate::mcp::upstream::UpstreamGroup::new_for_request(client, backend, &ctx).unwrap_err();
+		crate::mcp::upstream::UpstreamGroup::new_for_request(client, backend, &ctx, None).unwrap_err();
 	assert!(matches!(err, crate::mcp::Error::NoBackends));
 }
 
@@ -6777,6 +7373,7 @@ fn fake_streamable_target(name: &str, addr: SocketAddr) -> Arc<McpTarget> {
 			path: "/mcp".to_string(),
 		}),
 		backend_policies: Default::default(),
+		list_cache: Default::default(),
 		backend: Some(crate::types::agent::SimpleBackend::Opaque(
 			crate::types::agent::ResourceName::new(strng::format!("backend-{name}"), "".into()),
 			crate::types::agent::Target::Address(addr),
@@ -6795,6 +7392,7 @@ fn fake_sse_target(name: &str, addr: SocketAddr) -> Arc<McpTarget> {
 			path: "/sse".to_string(),
 		}),
 		backend_policies: Default::default(),
+		list_cache: Default::default(),
 		backend: Some(crate::types::agent::SimpleBackend::Opaque(
 			crate::types::agent::ResourceName::new(strng::format!("backend-{name}"), "".into()),
 			crate::types::agent::Target::Address(addr),
@@ -6803,16 +7401,6 @@ fn fake_sse_target(name: &str, addr: SocketAddr) -> Arc<McpTarget> {
 }
 
 fn fake_openapi_target(name: &str, addr: SocketAddr) -> Arc<McpTarget> {
-	let schema: OpenAPI = serde_json::from_value(serde_json::json!({
-		"openapi": "3.0.0",
-		"info": {
-			"title": "Test API",
-			"version": "1.0.0"
-		},
-		"paths": {}
-	}))
-	.expect("valid OpenAPI schema");
-
 	Arc::new(McpTarget {
 		name: name.into(),
 		condition: None,
@@ -6820,10 +7408,11 @@ fn fake_openapi_target(name: &str, addr: SocketAddr) -> Arc<McpTarget> {
 			backend: crate::types::agent::SimpleBackendReference::Backend(strng::format!(
 				"/unused-{name}"
 			)),
-			schema: Arc::new(schema),
+			tools: Vec::new().into(),
 			prefix: String::new(),
 		}),
 		backend_policies: Default::default(),
+		list_cache: Default::default(),
 		backend: Some(crate::types::agent::SimpleBackend::Opaque(
 			crate::types::agent::ResourceName::new(strng::format!("backend-{name}"), "".into()),
 			crate::types::agent::Target::Address(addr),
@@ -6842,6 +7431,7 @@ fn fake_stdio_target(name: &str) -> Arc<McpTarget> {
 			clear_env: false,
 		},
 		backend_policies: Default::default(),
+		list_cache: Default::default(),
 		backend: None,
 	})
 }
@@ -7554,10 +8144,13 @@ fn test_merge_discover_unions_extensions_recorded_at_initialize() {
 	// A discover fanout where only the modern target answered must still
 	// advertise the legacy target's extensions.
 	let mut modern_caps = ServerCapabilities::default();
-	modern_caps.extensions = Some(extension_caps(&[(
-		"example.com/other",
-		serde_json::json!({}),
-	)]));
+	modern_caps.extensions = Some(extension_caps(&[
+		("example.com/other", serde_json::json!({})),
+		(
+			rmcp::model::SKILLS_EXTENSION_ID,
+			serde_json::json!({"directoryRead": true}),
+		),
+	]));
 	let discover_merge = relay.merge_discover(true);
 	let result = discover_merge(
 		vec![(
@@ -7583,6 +8176,10 @@ fn test_merge_discover_unions_extensions_recorded_at_initialize() {
 		"discover must include extensions recorded from the legacy target's initialize"
 	);
 	assert!(extensions.contains_key("example.com/other"));
+	assert_eq!(
+		extensions[rmcp::model::SKILLS_EXTENSION_ID]["directoryRead"],
+		true
+	);
 }
 
 #[test]
@@ -7718,6 +8315,50 @@ async fn test_runtime_fanout_fail_open_skips_jsonrpc_error_frames() {
 		res.is_ok(),
 		"expected merged success with FailOpen when one upstream returns a JSON-RPC error frame: {:?}",
 		res.err()
+	);
+}
+
+#[tokio::test]
+async fn test_runtime_fanout_fail_open_surfaces_invalid_params_discovery_rejection() {
+	use futures_util::StreamExt;
+	use rmcp::model::{ErrorData, ListToolsResult, RequestId, ServerJsonRpcMessage};
+
+	use crate::mcp::mergestream::{MergeStream, Messages};
+
+	let ok_msg = ServerJsonRpcMessage::response(
+		rmcp::model::ServerResult::ListToolsResult(ListToolsResult::default()),
+		RequestId::Number(1),
+	);
+	// Python SDK servers reject unknown methods such as `server/discover` with -32602.
+	let err_stream = Messages::from(Ok(ServerJsonRpcMessage::error(
+		ErrorData::invalid_params("Invalid request parameters", None),
+		Some(RequestId::Number(1)),
+	)));
+
+	let streams = vec![
+		("ok".into(), Messages::from(ok_msg)),
+		("python".into(), err_stream),
+	];
+
+	let merge = Box::new(
+		|results: Vec<(Strng, rmcp::model::ServerResult)>, _cel: &_| {
+			Ok(results.into_iter().next().unwrap().1)
+		},
+	);
+
+	let mut ms = MergeStream::new(
+		streams,
+		RequestId::Number(1),
+		merge,
+		empty_cel(),
+		FailureMode::FailOpen,
+		true,
+	);
+
+	let res = ms.next().await.unwrap();
+	assert!(
+		matches!(&res, Ok(ServerJsonRpcMessage::Error(e)) if e.error.code == rmcp::model::ErrorCode::INVALID_PARAMS),
+		"expected the discovery rejection to surface under FailOpen, got {res:?}"
 	);
 }
 
@@ -8755,6 +9396,67 @@ async fn mcp_guardrails_denies_tool_by_name() {
 	assert!(!result.content.is_empty(), "echo should return content");
 }
 
+// A guardrail screening the input a client supplies to a running task.
+#[tokio::test]
+async fn mcp_guardrails_task_update_request() {
+	use protos::ext_mcp::authorization_error::Code;
+
+	use crate::test_helpers::extmcpmock::{
+		closure_mock, pass_request, pass_response, reject_request,
+	};
+
+	let extmcp_mock = closure_mock(
+		|req| {
+			let body = String::from_utf8_lossy(req.mcp_request.as_deref().unwrap_or_default());
+			if req.method == "tasks/update" && body.contains("hunter2") {
+				reject_request(
+					Code::PermissionDenied,
+					"input contains a secret".to_string(),
+				)
+			} else {
+				pass_request()
+			}
+		},
+		|_| pass_response(),
+	)
+	.spawn()
+	.await;
+
+	let mock = mock_task_streamable_http_server().await;
+	let policy = guardrails_test_support::policy_with(
+		extmcp_mock.address,
+		crate::mcp::guardrails::FailureMode::FailClosed,
+		std::collections::HashMap::from([(
+			"tasks/*".to_string(),
+			crate::mcp::guardrails::Phase::Request,
+		)]),
+		std::collections::HashMap::new(),
+	);
+	let (_bind, io) = setup_proxy_policies(&mock, false, false, vec![policy]).await;
+
+	let update = |id, answer: &'static str| {
+		modern_request(
+			io,
+			id,
+			"tasks/update",
+			"task-abc",
+			serde_json::json!({
+				"taskId": "task-abc",
+				"inputResponses": {"q1": {"action": "accept", "content": {"answer": answer}}}
+			}),
+		)
+	};
+	let denied = update(1, "hunter2").await;
+	assert!(
+		denied["error"]["message"]
+			.as_str()
+			.is_some_and(|m| m.contains("input contains a secret")),
+		"{denied}"
+	);
+	let allowed = update(2, "blue").await;
+	assert_eq!(allowed["result"]["resultType"], "complete", "{allowed}");
+}
+
 #[tokio::test]
 async fn mcp_guardrails_mutated_request_reaches_upstream() {
 	use crate::test_helpers::extmcpmock::{
@@ -8921,11 +9623,9 @@ async fn mcp_guardrails_metadata_consumed_by_authz() {
 	assert_eq!(e.message.as_ref(), "unknown resource");
 }
 
-// mcpGuardrails request-result metadata should be visible to access-log CEL
-// (`frontendPolicies.accessLog.add`), mirroring the backend filters (authz,
-// transformation) that run after the hook and can already read it.
+// mcpGuardrails request-result metadata should be visible to CEL
 #[tokio::test]
-async fn mcp_guardrails_metadata_visible_to_access_log_cel() {
+async fn mcp_guardrails_meta_visible_to_cel() {
 	use crate::test_helpers::extmcpmock::{closure_mock, pass_request_with, pass_response};
 
 	let trace_id = format!("mcp-guardrails-access-log-{}", uuid::Uuid::new_v4());
@@ -8945,7 +9645,7 @@ async fn mcp_guardrails_metadata_visible_to_access_log_cel() {
 	let mock = mock_streamable_http_server(true).await;
 	let (mut t, io) = setup_proxy_policies(
 		&mock,
-		true,
+		false,
 		false,
 		vec![guardrails_test_support::policy(extmcp_mock.address)],
 	)
@@ -8973,18 +9673,28 @@ async fn mcp_guardrails_metadata_visible_to_access_log_cel() {
 		policy: FrontendPolicy::AccessLog(policy).into(),
 	});
 
-	let client = mcp_streamable_client(io).await;
-	let _ = client
-		.call_tool(
-			rmcp::model::CallToolRequestParams::new("echo").with_arguments(
-				serde_json::json!({"traceId": trace_id, "hi": "world"})
-					.as_object()
-					.cloned()
-					.unwrap(),
-			),
-		)
+	t.attach_route_policy(serde_json::json!({
+		"transformations": {
+			"response": {
+				"set": {"x-guardrail-decision": "string(mcpGuardrails.decision)"}
+			}
+		}
+	}))
+	.await;
+
+	let resp = reqwest::Client::new()
+		.post(format!("http://{io}/mcp"))
+		.header("accept", "application/json, text/event-stream")
+		.json(&serde_json::json!({
+			"jsonrpc": "2.0",
+			"id": 1,
+			"method": "tools/call",
+			"params": {"name": "echo", "arguments": {"traceId": trace_id, "hi": "world"}}
+		}))
+		.send()
 		.await
 		.unwrap();
+	assert_eq!(resp.headers()["x-guardrail-decision"], "allow");
 
 	let log = agent_core::telemetry::testing::eventually_find(&[
 		("scope", "request"),
@@ -8995,8 +9705,7 @@ async fn mcp_guardrails_metadata_visible_to_access_log_cel() {
 
 	assert_eq!(
 		log.get("mcp_guardrail_decision"),
-		Some(&serde_json::json!("allow")),
-		"mcpGuardrails request-result metadata should be readable from access-log CEL"
+		Some(&serde_json::json!("allow"))
 	);
 }
 
@@ -9914,9 +10623,10 @@ async fn upstream_calls_proxy_token_exchange_and_cache() {
 
 #[tokio::test]
 async fn upstream_calls_proxy_failed_mcp_transport() {
-	let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-	let addr = listener.local_addr().unwrap();
-	drop(listener);
+	// Reserve the port without listening so upstream connections are refused.
+	let socket = tokio::net::TcpSocket::new_v4().unwrap();
+	socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+	let addr = socket.local_addr().unwrap();
 	let mut t = setup_proxy_test("{}")
 		.unwrap()
 		.with_mcp_backend_and_target_policies(addr, false, false, vec![], vec![], false)

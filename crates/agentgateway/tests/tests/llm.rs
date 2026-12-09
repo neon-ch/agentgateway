@@ -453,6 +453,50 @@ async fn llm_detect_mode_passthrough_without_rewrite() {
 }
 
 #[tokio::test]
+async fn llm_detect_mode_sends_provider_model() {
+	let mock = body_mock(llm_body!("response/completions/basic.json")).await;
+	let provider = agentgateway::types::local::LocalNamedAIProvider {
+		name: "default".into(),
+		provider: AIProvider::OpenAI(openai::Provider {
+			model_override: Some(strng::new("upstream-model")),
+			moderation: None,
+		}),
+		host_override: Some(Target::Address(*mock.address())),
+		path_override: None,
+		path_prefix: None,
+		tokenize: false,
+		policies: serde_json::from_value(json!({
+			"ai": {
+				"routes": {
+					"/v1/responses/compact": "detect"
+				}
+			}
+		}))
+		.unwrap(),
+	};
+	let (mock, _bind, io) = setup_llm_named_provider_mock(mock, provider, "{}");
+
+	let res = RequestBuilder::new(Method::POST, "http://lo/v1/responses/compact")
+		.header(header::CONTENT_TYPE, "application/json")
+		.body(Body::from(
+			json!({"model": "public-alias", "input": "hello"}).to_string(),
+		))
+		.send(io)
+		.await
+		.unwrap();
+	assert_eq!(res.status(), StatusCode::OK);
+	let _ = read_body_raw(res.into_body()).await;
+
+	let request = single_upstream_request(&mock).await;
+	let upstream_body: Value =
+		serde_json::from_slice(&request.body).expect("upstream request should be JSON");
+	assert_eq!(
+		upstream_body,
+		json!({"model": "upstream-model", "input": "hello"})
+	);
+}
+
+#[tokio::test]
 async fn llm_detect_mode_respects_model_rewrite() {
 	let mock = body_mock(llm_body!("response/completions/basic.json")).await;
 	let provider = agentgateway::types::local::LocalNamedAIProvider {
@@ -811,6 +855,8 @@ llm:
     provider: openAI
   - name: text-embedding-3-small
     provider: openAI
+  - name: gpt-decision
+    provider: openAI
   - name: gpt-image-2
     provider: openAI
   - name: claude-sonnet-4-5
@@ -818,6 +864,8 @@ llm:
   - name: gemini-2.5-flash
     provider: gemini
   - name: gemini-2.5-flash-image
+    provider: gemini
+  - name: gemini-decision-1
     provider: gemini
   - name: vertex/claude-sonnet-4-5
     provider: vertex
@@ -894,8 +942,8 @@ llm:
 	Arc::get_mut(&mut t.pi).unwrap().model_catalog = agentgateway::llm::catalog::ModelCatalog::new(vec![
 		agentgateway::ModelCatalogSource::Inline {
 			inline: r#"{"metadata":{"generatedAt":"2099-01-01T00:00:00Z"},"providers":{
-				"openai":{"models":{"gpt-5.5":{},"text-embedding-3-small":{"endpoints":["/embeddings"]},"gpt-image-2":{"endpoints":["/images/generations","/images/edits"]}}},
-				"gcp.gemini":{"models":{"gemini-2.5-flash":{},"gemini-2.5-flash-image":{"endpoints":["/images/generations","/images/edits"]}}},
+				"openai":{"models":{"gpt-5.5":{},"text-embedding-3-small":{"endpoints":["/embeddings"]},"gpt-decision":{"endpoints":["/decisions"]},"gpt-image-2":{"endpoints":["/images/generations","/images/edits"]}}},
+				"gcp.gemini":{"models":{"gemini-2.5-flash":{},"gemini-2.5-flash-image":{"endpoints":["/images/generations","/images/edits"]},"gemini-decision-1":{"endpoints":[]}}},
 				"gcp.vertex_ai":{"models":{"gemini-embedding-001":{"endpoints":["/embeddings"]}}},
 				"aws.bedrock":{"models":{"anthropic.claude-sonnet-4-5":{"modalities":{"input":["text"],"output":["text"]}},"meta.llama3-70b-instruct-v1:0":{"modalities":{"input":["text"],"output":["text"]}},"amazon.titan-embed-text-v2:0":{}}},
 				"togetherai":{"models":{"FLUX.1-schnell":{"endpoints":["/images/generations","/images/edits"]}}}
@@ -1498,6 +1546,38 @@ llm:
 	);
 	assert_eq!(request.url.query(), Some("trace=true"));
 	assert_eq!(request.body_json::<Value>().unwrap(), body);
+}
+
+#[tokio::test]
+async fn llm_model_router_provider_policy_sees_body_of_path_model_request() {
+	let mock = body_mock(llm_body!("response/bedrock/basic.json")).await;
+	let config = format!(
+		r#"
+llm:
+  port: 0
+  models:
+  - name: path-model
+    provider: bedrock
+    params:
+      awsRegion: us-east-1
+      hostOverride: "{}"
+      pathPrefix: /
+    requestTransformation:
+      set:
+        x-has-secret: string(string(request.body).contains('secret'))
+"#,
+		mock.address()
+	);
+	let t = setup_local_llm_config(&config).await;
+	let res = RequestBuilder::new(Method::POST, "http://lo/model/path-model/converse")
+		.json(&json!({"messages": [{"role": "user", "content": [{"text": "secret"}]}]}))
+		.send(t.serve_http(strng::literal!("bind/0")))
+		.await
+		.unwrap();
+	assert_eq!(res.status(), StatusCode::OK);
+
+	let request = single_upstream_request(&mock).await;
+	assert_eq!(request.headers["x-has-secret"], "true");
 }
 
 #[tokio::test]
@@ -2312,7 +2392,7 @@ async fn llm_streaming_remote_rate_limit_cost_amends_response_tokens() {
 }
 
 #[rstest::rstest]
-#[case::preserves_path(None, None, "/v1/messages?trace=repro")]
+#[case::drops_translated_query(None, None, "/v1/messages")]
 #[case::path_override(Some("/custom/chat/completions"), None, "/custom/chat/completions")]
 #[case::path_prefix(None, Some("/v1/custom/"), "/v1/custom/responses")]
 #[tokio::test]

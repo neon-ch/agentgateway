@@ -70,12 +70,9 @@ fn llm_request_with_tokens(input_tokens: Option<u64>) -> LLMRequest {
 		input_format: InputFormat::Completions,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: "test-model".into(),
-		original_model: None,
 		provider: "test-provider".into(),
 		streaming: true,
-		params: Default::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	}
 }
 
@@ -129,18 +126,19 @@ fn bedrock_chat_translation_follows_endpoint_selection() {
 	}
 
 	let runtime = bedrock(bedrock::BedrockEndpointPreference::RuntimeOnly);
-	for input in [
-		InputFormat::Completions,
-		InputFormat::Messages,
-		InputFormat::Responses,
+	// Runtime serves Claude natively, falling back to Converse for Responses.
+	for (input, output) in [
+		(InputFormat::Completions, ChatFormat::AnthropicMessages),
+		(InputFormat::Messages, ChatFormat::AnthropicMessages),
+		(InputFormat::Responses, ChatFormat::BedrockConverse),
 	] {
 		assert_eq!(
 			runtime
 				.chat_translation(input, "anthropic.claude-3-5-sonnet-20241022-v2:0", None)
 				.unwrap()
 				.output,
-			ChatFormat::BedrockConverse,
-			"{input:?} must render Converse on the Runtime endpoint"
+			output,
+			"{input:?} on the Runtime endpoint"
 		);
 	}
 
@@ -621,7 +619,7 @@ fn gemini_error_passes_google_shape_through() {
 #[test]
 fn strip_alt_query_removes_only_alt() {
 	let mut req = crate::http::tests_common::request(
-		"https://example.com/v1beta/models/m:streamGenerateContent?alt=sse&key=abc",
+		"https://example.com/v1beta/models/m:streamGenerateContent?alt=sse&%24alt=json%3Benum-encoding%3Dint&key=abc",
 		http::Method::POST,
 		&[],
 	);
@@ -1108,6 +1106,42 @@ fn openai_inline_moderation_injected_after_messages_translation() {
 "#);
 }
 
+// The translated Messages request keeps the client's stream flag, with moderation applied.
+#[test]
+fn messages_to_responses_keeps_stream_flag() {
+	let provider = AIProvider::OpenAI(openai::Provider {
+		model_override: None,
+		moderation: Some(openai_inline_moderation_param()),
+	});
+	for stream in [false, true] {
+		let request = serde_json::from_value(json!({
+			"model": "gpt-5",
+			"max_tokens": 64,
+			"stream": stream,
+			"messages": [{"role": "user", "content": "hello"}]
+		}))
+		.unwrap();
+		let rendered = ChatTranslation {
+			input: InputFormat::Messages,
+			output: ChatFormat::OpenAIResponses,
+		}
+		.render_request(
+			types::ChatRequest::Messages(request),
+			&ChatRequestContext {
+				provider: &provider,
+				headers: &HeaderMap::new(),
+				prompt_caching: None,
+				catalog: None,
+			},
+		)
+		.unwrap();
+		let forwarded: Value = serde_json::from_slice(&rendered.body).unwrap();
+		assert_eq!(forwarded["stream"], json!(stream));
+		assert_eq!(forwarded["moderation"], openai_inline_moderation_value());
+		assert_eq!(forwarded["max_output_tokens"], json!(64));
+	}
+}
+
 #[test]
 fn openai_response_passthrough_preserves_moderation_fields() {
 	let completion_response: types::completions::Response = serde_json::from_value(json!({
@@ -1487,17 +1521,27 @@ async fn gemini_generate_content_forwards_unknown_top_level_fields() {
 }
 
 #[tokio::test]
-async fn gemini_stream_without_alt_sse_is_rejected_with_google_shaped_400() {
+async fn gemini_stream_without_alt_sse_is_a_json_stream() {
 	let provider = AIProvider::Vertex(vertex::Provider {
 		model_override: None,
 		region: None,
 		project_id: strng::new("test-project"),
 	});
-	for uri in [
-		"https://example.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
-		"https://example.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=json",
+	for (uri, json_stream) in [
+		(
+			"https://example.com/v1beta/models/gemini-2.5-flash:streamGenerateContent",
+			true,
+		),
+		(
+			"https://example.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=json",
+			true,
+		),
+		(
+			"https://example.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+			false,
+		),
 	] {
-		let RequestResult::Rejected(resp) = provider
+		let RequestResult::Success { llm_request, .. } = provider
 			.process_gemini_request(
 				&vertex_backend_info(),
 				None,
@@ -1507,22 +1551,12 @@ async fn gemini_stream_without_alt_sse_is_rejected_with_google_shaped_400() {
 				None,
 			)
 			.await
-			.expect("the non-SSE streaming variant is a client error, not a gateway failure")
+			.expect("streaming request should process")
 		else {
-			panic!("expected a direct response for {uri}");
+			panic!("expected forwarded request for {uri}");
 		};
-
-		assert_eq!(resp.status(), ::http::StatusCode::BAD_REQUEST);
-		let body = resp.into_body().collect().await.unwrap().to_bytes();
-		let body: Value = serde_json::from_slice(&body).expect("error body should be JSON");
-		assert_eq!(body["error"]["code"], json!(400));
-		assert_eq!(body["error"]["status"], json!("INVALID_ARGUMENT"));
-		assert!(
-			body["error"]["message"]
-				.as_str()
-				.is_some_and(|m| m.contains("alt=sse")),
-			"{body}"
-		);
+		assert!(llm_request.streaming, "{uri}");
+		assert_eq!(llm_request.gemini_json_stream, json_stream, "{uri}");
 	}
 }
 
@@ -1682,16 +1716,11 @@ fn gemini_count_tokens_response_reports_total_tokens() {
 		model_override: None,
 	});
 	let req = LLMRequest {
-		input_tokens: None,
 		input_format: InputFormat::GeminiCountTokens,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: "gemini-2.5-flash".into(),
-		original_model: None,
 		provider: "gcp.gemini".into(),
-		streaming: false,
-		params: Default::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	};
 	let body = br#"{"totalTokens":31,"promptTokensDetails":[{"modality":"TEXT","tokenCount":31}]}"#;
 	let buffered = BufferedResponse {
@@ -1721,16 +1750,11 @@ async fn anthropic_count_tokens_preserves_upstream_errors() {
 		endpoint_preference: Default::default(),
 	});
 	let req = LLMRequest {
-		input_tokens: None,
 		input_format: InputFormat::CountTokens,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: "us.anthropic.claude-haiku-4-5-20251001-v1:0".into(),
-		original_model: None,
 		provider: "aws.bedrock".into(),
-		streaming: false,
-		params: Default::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	};
 	let body =
 		bytes::Bytes::from_static(br#"{"message":"The provided model does not support CountTokens"}"#);
@@ -1747,6 +1771,87 @@ async fn anthropic_count_tokens_preserves_upstream_errors() {
 		.expect("error response should process");
 	assert_eq!(resp.status(), ::http::StatusCode::BAD_REQUEST);
 	assert_eq!(resp.into_body().collect().await.unwrap().to_bytes(), body);
+}
+
+const BEDROCK_COUNT_TOKENS_BODY: &[u8] = br#"{
+	"model": "global.anthropic.claude-opus-5-5",
+	"system": "You are terse.",
+	"messages": [{"role": "user", "content": "Count the tokens in this sentence, please."}]
+}"#;
+
+async fn bedrock_count_tokens(
+	endpoint_preference: bedrock::BedrockEndpointPreference,
+) -> RequestResult {
+	use crate::http::auth::BackendInfo;
+	use crate::test_helpers::proxymock::setup_proxy_test;
+	use crate::types::agent::BackendTarget;
+
+	let provider = AIProvider::bedrock(bedrock::Provider {
+		model_override: None,
+		region: strng::new("us-east-1"),
+		guardrail_identifier: None,
+		guardrail_version: None,
+		endpoint_preference,
+	});
+	let backend_info = BackendInfo {
+		target: BackendTarget::Invalid,
+		call_target: Target::from(("bedrock-runtime.us-east-1.amazonaws.com", 443)),
+		inputs: setup_proxy_test("{}").unwrap().pi,
+	};
+	let req = ::http::Request::builder()
+		.uri("/v1/messages/count_tokens")
+		.header(::http::header::CONTENT_TYPE, "application/json")
+		.body(Body::from(bytes::Bytes::from_static(
+			BEDROCK_COUNT_TOKENS_BODY,
+		)))
+		.unwrap();
+	provider
+		.process_count_tokens_request(&backend_info, req, None, &mut None, None)
+		.await
+		.expect("count_tokens request should process")
+}
+
+#[tokio::test]
+async fn bedrock_runtime_count_tokens_answers_locally() {
+	let RequestResult::DirectResponse(resp) =
+		bedrock_count_tokens(bedrock::BedrockEndpointPreference::RuntimeOnly).await
+	else {
+		panic!("Runtime count_tokens must not go upstream");
+	};
+
+	assert_eq!(resp.status(), ::http::StatusCode::OK);
+	let json: Value = serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes())
+		.expect("response should be JSON");
+	let count = json["input_tokens"].as_u64().expect("input_tokens");
+	assert!(count > 0, "local count must be non-zero");
+	let req: types::count_tokens::Request =
+		serde_json::from_slice(BEDROCK_COUNT_TOKENS_BODY).expect("count_tokens body");
+	assert_eq!(count, local_token_count(&req));
+}
+
+#[tokio::test]
+async fn bedrock_mantle_count_tokens_forwards_native_request() {
+	let RequestResult::Success {
+		request,
+		upstream_route_type,
+		llm_request,
+		..
+	} = bedrock_count_tokens(bedrock::BedrockEndpointPreference::MantleOnly).await
+	else {
+		panic!("Mantle count_tokens must go upstream");
+	};
+
+	assert_eq!(upstream_route_type, RouteType::AnthropicTokenCount);
+	assert_eq!(
+		llm_request.request_model,
+		"global.anthropic.claude-opus-5-5"
+	);
+	let body: Value = serde_json::from_slice(&request.collect().await.unwrap().to_bytes())
+		.expect("forwarded body should be JSON");
+	assert_eq!(
+		body,
+		serde_json::from_slice::<Value>(BEDROCK_COUNT_TOKENS_BODY).unwrap()
+	);
 }
 
 #[tokio::test]
@@ -1801,6 +1906,155 @@ async fn vertex_anthropic_messages_prepares_vertex_body() {
 		forwarded_json["anthropic_version"],
 		json!("vertex-2023-10-16")
 	);
+}
+
+#[tokio::test]
+async fn vertex_anthropic_fast_mode_keeps_speed_without_unsupported_beta() {
+	use crate::http::auth::BackendInfo;
+	use crate::test_helpers::proxymock::setup_proxy_test;
+	use crate::types::agent::BackendTarget;
+
+	let provider = AIProvider::Vertex(vertex::Provider {
+		model_override: None,
+		region: Some(strng::new("us-central1")),
+		project_id: strng::new("test-project"),
+	});
+	let backend_info = BackendInfo {
+		target: BackendTarget::Invalid,
+		call_target: Target::from(("us-central1-aiplatform.googleapis.com", 443)),
+		inputs: setup_proxy_test("{}").unwrap().pi,
+	};
+	let req = ::http::Request::builder()
+		.uri("http://localhost/v1/messages")
+		.header(::http::header::CONTENT_TYPE, "application/json")
+		.header("anthropic-beta", "claude-code-20250219")
+		.body(Body::from(
+			br#"{
+				"model": "claude-haiku-4-5-20251001",
+				"max_tokens": 64,
+				"speed": "fast",
+				"messages": [{"role": "user", "content": "say hi"}]
+			}"#
+				.to_vec(),
+		))
+		.unwrap();
+
+	let RequestResult::Success {
+		request: mut forwarded,
+		llm_request,
+		upstream_route_type,
+	} = provider
+		.process_messages_request(&backend_info, None, req, false, &mut None, None)
+		.await
+		.expect("Vertex Anthropic messages request should process")
+	else {
+		panic!("expected forwarded request");
+	};
+	provider
+		.setup_request(
+			&mut forwarded,
+			upstream_route_type,
+			Some(&llm_request),
+			None,
+			None,
+			false,
+			None,
+			None,
+		)
+		.expect("setup_request should succeed");
+
+	let betas: Vec<_> = forwarded
+		.headers()
+		.get_all("anthropic-beta")
+		.iter()
+		.collect();
+	assert_eq!(betas, ["claude-code-20250219"]);
+	let body = forwarded.into_body().collect().await.unwrap().to_bytes();
+	let json: Value = serde_json::from_slice(&body).expect("forwarded body should be JSON");
+	assert_eq!(json["speed"], "fast", "{json}");
+}
+
+#[rstest::rstest]
+#[case::priority("priority", "claude-code-20250219,fast-mode-2026-02-01")]
+#[case::ultrafast("ultrafast", "claude-code-20250219,fast-mode-2026-02-01")]
+#[case::default("default", "claude-code-20250219")]
+#[tokio::test]
+async fn completions_to_anthropic_adds_fast_mode_beta_for_service_tier(
+	#[case] service_tier: &str,
+	#[case] expected: &str,
+) {
+	use crate::http::auth::BackendInfo;
+	use crate::test_helpers::proxymock::setup_proxy_test;
+	use crate::types::agent::BackendTarget;
+
+	let provider = AIProvider::Anthropic(anthropic::Provider {
+		model_override: None,
+	});
+	let backend_info = BackendInfo {
+		target: BackendTarget::Invalid,
+		call_target: Target::from(("api.anthropic.com", 443)),
+		inputs: setup_proxy_test("{}").unwrap().pi,
+	};
+	let body = json!({
+		"model": "claude-haiku-4-5-20251001",
+		"service_tier": service_tier,
+		"messages": [{"role": "user", "content": "say hi"}]
+	});
+	let req = ::http::Request::builder()
+		.uri("/v1/chat/completions")
+		.header(::http::header::CONTENT_TYPE, "application/json")
+		.header("anthropic-beta", "claude-code-20250219")
+		.body(Body::from(serde_json::to_vec(&body).unwrap()))
+		.unwrap();
+
+	let RequestResult::Success {
+		request: forwarded, ..
+	} = provider
+		.process_completions_request(&backend_info, None, req, false, &mut None, None)
+		.await
+		.expect("completions request should process")
+	else {
+		panic!("expected forwarded request");
+	};
+
+	let betas: Vec<_> = forwarded
+		.headers()
+		.get_all("anthropic-beta")
+		.iter()
+		.collect();
+	assert_eq!(betas, [expected]);
+}
+
+#[test]
+fn vertex_anthropic_drops_unsupported_beta_headers() {
+	// Vertex rejects the whole request if any anthropic-beta value is one it does not support.
+	let provider = vertex_provider("claude-haiku-4-5@20251001");
+	for route_type in [RouteType::Messages, RouteType::AnthropicTokenCount] {
+		for (beta, expected) in [
+			(
+				"claude-code-20250219,advisor-tool-2026-03-01",
+				Some("claude-code-20250219"),
+			),
+			("advisor-tool-2026-03-01", None),
+		] {
+			let mut req = crate::http::tests_common::request(
+				"https://example.com/v1/messages",
+				::http::Method::POST,
+				&[("anthropic-beta", beta)],
+			);
+			provider
+				.set_required_fields(&mut req, route_type, None, None)
+				.unwrap();
+			assert_eq!(
+				req
+					.headers()
+					.get("anthropic-beta")
+					.map(|v| v.to_str().unwrap()),
+				expected,
+				"{route_type:?} / {beta}"
+			);
+		}
+	}
 }
 
 #[tokio::test]
@@ -2058,9 +2312,7 @@ async fn bedrock_transformed_provider_model_is_used_for_upstream_path() {
 	use crate::types::agent::BackendTarget;
 
 	let provider = AIProvider::bedrock(bedrock::Provider {
-		model_override: Some(strng::new(
-			"bedrock-runtime/us/anthropic.claude-3-5-sonnet-20241022-v2:0",
-		)),
+		model_override: Some(strng::new("bedrock-runtime/us/amazon.nova-pro-v1:0")),
 		region: strng::new("us-east-1"),
 		guardrail_identifier: None,
 		guardrail_version: None,
@@ -2088,7 +2340,7 @@ async fn bedrock_transformed_provider_model_is_used_for_upstream_path() {
 		),
 		..Default::default()
 	};
-	let expected_model = "anthropic.claude-3-5-sonnet-20241022-v2:0";
+	let expected_model = "amazon.nova-pro-v1:0";
 
 	let req = ::http::Request::builder()
 		.uri("https://gateway.example.com/v1/chat/completions")
@@ -2140,7 +2392,7 @@ async fn bedrock_provider_model_overrides_client_model() {
 	use crate::test_helpers::proxymock::setup_proxy_test;
 	use crate::types::agent::BackendTarget;
 
-	let configured_model = "anthropic.claude-3-5-sonnet-20241022-v2:0";
+	let configured_model = "amazon.nova-pro-v1:0";
 	let provider = AIProvider::bedrock(bedrock::Provider {
 		model_override: Some(strng::new(configured_model)),
 		region: strng::new("us-east-1"),
@@ -2411,8 +2663,8 @@ fn test_completions_reasoning_effort_maps_to_enabled_thinking_budget() {
 
 	let translated = conversion::messages::from_completions::translate(&request, None, None)
 		.expect("completions->messages translation");
-	let translated: Value =
-		serde_json::from_slice(&translated).expect("translated request should be valid json");
+	let translated =
+		serde_json::to_value(translated).expect("translated request should be valid json");
 
 	assert_eq!(
 		translated["thinking"],
@@ -2448,8 +2700,8 @@ fn test_completions_json_schema_response_format_maps_to_anthropic_output_config(
 
 	let translated = conversion::messages::from_completions::translate(&request, None, None)
 		.expect("completions->messages translation");
-	let translated: Value =
-		serde_json::from_slice(&translated).expect("translated request should be valid json");
+	let translated =
+		serde_json::to_value(translated).expect("translated request should be valid json");
 
 	assert_eq!(
 		translated["output_config"]["format"],
@@ -2533,16 +2785,11 @@ async fn process_response_routes_streaming_error_to_buffered_path() {
 	let error_json = r#"{"message":"Expected toolResult blocks at messages.2.content for the following Ids: tooluse_abc123"}"#;
 
 	let req = LLMRequest {
-		input_tokens: None,
 		input_format: InputFormat::Completions,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: "input-model".into(),
-		original_model: None,
-		provider: Default::default(),
 		streaming: true,
-		params: Default::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	};
 
 	let body = Body::from(error_json.as_bytes().to_vec());
@@ -2828,16 +3075,11 @@ async fn process_streaming_bedrock_completions_normalizes_sse_headers_and_done()
 		.process_streaming(
 			client,
 			LLMRequest {
-				input_tokens: None,
 				input_format: InputFormat::Completions,
 				cache_convention: CacheTokenConvention::pending(),
 				request_model: "input-model".into(),
-				original_model: None,
-				provider: Default::default(),
 				streaming: true,
-				params: Default::default(),
-				prompt: None,
-				provider_state: None,
+				..Default::default()
 			},
 			LLMResponsePolicies::default(),
 			None,
@@ -2886,16 +3128,12 @@ async fn process_streaming_exposes_request_llm_context_to_response_cel() {
 		.process_streaming(
 			client,
 			LLMRequest {
-				input_tokens: None,
 				input_format: InputFormat::Completions,
 				cache_convention: CacheTokenConvention::pending(),
 				request_model: "input-model".into(),
-				original_model: None,
 				provider: "openai".into(),
 				streaming: true,
-				params: Default::default(),
-				prompt: None,
-				provider_state: None,
+				..Default::default()
 			},
 			LLMResponsePolicies::default(),
 			None,
@@ -2986,6 +3224,44 @@ fn setup_request_custom_detect_replaces_v1_with_path_prefix(
 	assert_eq!(req.uri().path(), expected_path);
 }
 
+#[rstest::rstest]
+#[case::v1("/v1/audio/speech", "/custom/tts")]
+#[case::nested("/tenant/v1/audio/speech", "/custom/tts")]
+#[case::unversioned("/audio/speech", "/custom/tts")]
+#[case::other_format("/v1/ocr", "/v1/ocr")]
+fn setup_request_custom_detect_uses_format_path(
+	#[case] request_path: &str,
+	#[case] expected_path: &str,
+) {
+	let mut req = crate::http::tests_common::request(
+		&format!("https://example.com{request_path}"),
+		http::Method::POST,
+		&[],
+	);
+
+	AIProvider::Custom(custom::Provider {
+		model_override: None,
+		provider_override: None,
+		formats: vec![custom::ProviderFormatConfig {
+			format: custom::ProviderFormat::Speech,
+			path: Some(strng::literal!("/custom/tts")),
+		}],
+	})
+	.setup_request(
+		&mut req,
+		RouteType::Detect,
+		None,
+		None,
+		None,
+		true,
+		None,
+		None,
+	)
+	.expect("setup_request should succeed");
+
+	assert_eq!(req.uri().path(), expected_path);
+}
+
 #[test]
 fn setup_request_openai_normalizes_trailing_slash_in_path_prefix() {
 	let provider = AIProvider::OpenAI(openai::Provider {
@@ -3026,16 +3302,10 @@ fn setup_request_custom_path_override_wins_over_format_path() {
 		}],
 	});
 	let llm_request = LLMRequest {
-		input_tokens: None,
 		input_format: InputFormat::Completions,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: "input-model".into(),
-		original_model: None,
-		provider: Default::default(),
-		streaming: false,
-		params: Default::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	};
 	let mut req = crate::http::tests_common::request(
 		"https://proxy.example.com/v1/chat/completions?trace=repro",
@@ -3063,16 +3333,10 @@ fn setup_request_custom_path_override_wins_over_format_path() {
 #[test]
 fn setup_request_drops_inbound_query_only_when_translated() {
 	let llm_request = LLMRequest {
-		input_tokens: None,
 		input_format: InputFormat::Messages,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: "model".into(),
-		original_model: None,
-		provider: Default::default(),
-		streaming: false,
-		params: Default::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	};
 	for (provider, route_type, expected_query) in [
 		(
@@ -3123,6 +3387,128 @@ fn setup_request_drops_inbound_query_only_when_translated() {
 }
 
 #[test]
+fn setup_request_preserves_gemini_query_auth_with_host_override() {
+	let provider = AIProvider::Gemini(gemini::Provider {
+		model_override: None,
+	});
+	let decision_request = serde_json::from_value(json!({
+		"model": "gemini-decision-1",
+		"input": "test",
+		"questions": [{"type": "predicate", "instructions": "test?"}]
+	}))
+	.expect("decision request should parse");
+	let (_, state) = conversion::gemini::from_decisions::translate(&decision_request)
+		.expect("decision request should translate");
+	let llm_request = LLMRequest {
+		input_format: InputFormat::Decisions,
+		cache_convention: CacheTokenConvention::pending(),
+		request_model: "gemini-decision-1".into(),
+		provider_state: Some(ProviderState::GeminiDecisions(state.into())),
+		..Default::default()
+	};
+	let mut req = crate::http::tests_common::request(
+		"https://example.com/v1/decisions?key=client-key&foo=bar",
+		http::Method::POST,
+		&[],
+	);
+
+	provider
+		.setup_request(
+			&mut req,
+			RouteType::Decisions,
+			Some(&llm_request),
+			None,
+			None,
+			true,
+			None,
+			None,
+		)
+		.expect("setup_request should succeed");
+
+	assert_eq!(req.uri().path(), "/v1/decisions");
+	assert_eq!(req.uri().query(), Some("key=client-key"));
+}
+
+#[test]
+fn setup_request_drops_gemini_query_auth_when_api_key_header_is_present() {
+	let provider = AIProvider::Gemini(gemini::Provider {
+		model_override: None,
+	});
+	let decision_request = serde_json::from_value(json!({
+		"model": "gemini-decision-1",
+		"input": "test",
+		"questions": [{"type": "predicate", "instructions": "test?"}]
+	}))
+	.expect("decision request should parse");
+	let (_, state) = conversion::gemini::from_decisions::translate(&decision_request)
+		.expect("decision request should translate");
+	let llm_request = LLMRequest {
+		input_format: InputFormat::Decisions,
+		cache_convention: CacheTokenConvention::pending(),
+		request_model: "gemini-decision-1".into(),
+		provider_state: Some(ProviderState::GeminiDecisions(state.into())),
+		..Default::default()
+	};
+	let mut req = crate::http::tests_common::request(
+		"https://example.com/v1/decisions?key=client-key&foo=bar",
+		http::Method::POST,
+		&[("x-goog-api-key", "backend-key")],
+	);
+
+	provider
+		.setup_request(
+			&mut req,
+			RouteType::Decisions,
+			Some(&llm_request),
+			None,
+			None,
+			true,
+			None,
+			None,
+		)
+		.expect("setup_request should succeed");
+
+	assert_eq!(req.uri().path(), "/v1/decisions");
+	assert_eq!(req.uri().query(), None);
+	assert_eq!(req.headers()["x-goog-api-key"], "backend-key");
+}
+
+#[test]
+fn setup_request_drops_translated_query_with_host_override() {
+	let provider = AIProvider::Gemini(gemini::Provider {
+		model_override: None,
+	});
+	let llm_request = LLMRequest {
+		input_format: InputFormat::Messages,
+		cache_convention: CacheTokenConvention::pending(),
+		request_model: "gemini-2.5-flash".into(),
+		provider_state: Some(ProviderState::VertexGemini),
+		..Default::default()
+	};
+	let mut req = crate::http::tests_common::request(
+		"https://example.com/v1/messages?beta=true",
+		http::Method::POST,
+		&[],
+	);
+
+	provider
+		.setup_request(
+			&mut req,
+			RouteType::Completions,
+			Some(&llm_request),
+			None,
+			None,
+			true,
+			None,
+			None,
+		)
+		.expect("setup_request should succeed");
+
+	assert_eq!(req.uri().path(), "/v1/messages");
+	assert_eq!(req.uri().query(), None);
+}
+
+#[test]
 fn setup_request_custom_generate_content_defaults_to_the_native_path() {
 	// A static configured path cannot carry the model or the streaming method, so the
 	// default for the native Gemini chat format is the canonical Gemini API shape.
@@ -3140,16 +3526,12 @@ fn setup_request_custom_generate_content_defaults_to_the_native_path() {
 		),
 	] {
 		let llm_request = LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Gemini,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "gemini-2.5-flash".into(),
-			original_model: None,
-			provider: Default::default(),
 			streaming,
-			params: Default::default(),
-			prompt: None,
 			provider_state: Some(ProviderState::VertexGemini),
+			..Default::default()
 		};
 		let mut req = crate::http::tests_common::request(
 			"https://gemini.example.com/v1beta/models/gemini-2.5-flash:generateContent",
@@ -3181,16 +3563,10 @@ fn setup_request_custom_count_tokens_defaults_to_the_native_path() {
 	// OpenAI default and land on /v1/chat/completions.
 	let provider = custom_provider(custom::ProviderFormat::GeminiCountTokens);
 	let llm_request = LLMRequest {
-		input_tokens: None,
 		input_format: InputFormat::GeminiCountTokens,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: "gemini-2.5-flash".into(),
-		original_model: None,
-		provider: Default::default(),
-		streaming: false,
-		params: Default::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	};
 	let mut req = crate::http::tests_common::request(
 		"https://gemini.example.com/v1beta/models/gemini-2.5-flash:countTokens",
@@ -3220,16 +3596,10 @@ fn setup_request_custom_count_tokens_defaults_to_the_native_path() {
 
 fn llm_request_for_path(request_model: &str) -> LLMRequest {
 	LLMRequest {
-		input_tokens: None,
 		input_format: InputFormat::Messages,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: request_model.into(),
-		original_model: None,
-		provider: Default::default(),
-		streaming: false,
-		params: Default::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	}
 }
 
@@ -3265,16 +3635,12 @@ fn assert_prefixed_host_override_path(
 
 fn native_gemini_llm_request(request_model: &str, streaming: bool) -> LLMRequest {
 	LLMRequest {
-		input_tokens: None,
 		input_format: InputFormat::Gemini,
 		cache_convention: CacheTokenConvention::pending(),
 		request_model: request_model.into(),
-		original_model: None,
-		provider: Default::default(),
 		streaming,
-		params: Default::default(),
-		prompt: None,
 		provider_state: Some(ProviderState::VertexGemini),
+		..Default::default()
 	}
 }
 
@@ -3464,8 +3830,8 @@ fn setup_request_bedrock_applies_path_prefix_with_host_override() {
 			endpoint_preference: Default::default(),
 		}),
 		"anthropic.claude-3-5-sonnet-20241022-v2:0",
-		"/proxy/model/anthropic.claude-3-5-sonnet-20241022-v2:0/converse",
-		None,
+		"/proxy/anthropic/v1/messages",
+		Some("trace=repro"),
 	);
 }
 
@@ -3893,16 +4259,12 @@ async fn bedrock_from_messages_stream_captures_completion() {
 	let log2 = log.clone();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Messages,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "us.anthropic.claude-haiku-4-5-20251001-v1:0".into(),
-			original_model: None,
 			provider: "bedrock".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -3944,16 +4306,12 @@ async fn bedrock_from_messages_stream_skips_completion_when_disabled() {
 	let log2 = log.clone();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Messages,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "us.anthropic.claude-haiku-4-5-20251001-v1:0".into(),
-			original_model: None,
 			provider: "bedrock".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -3992,16 +4350,12 @@ async fn bedrock_from_messages_stream_captures_tool_calls() {
 	let log2 = log.clone();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Messages,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "us.anthropic.claude-haiku-4-5-20251001-v1:0".into(),
-			original_model: None,
 			provider: "bedrock".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -4052,16 +4406,12 @@ async fn messages_passthrough_stream_captures_completion() {
 	let log2 = log.clone();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Messages,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "claude-haiku-4-5-20251001".into(),
-			original_model: None,
 			provider: "anthropic".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -4101,16 +4451,12 @@ async fn messages_passthrough_stream_skips_completion_when_disabled() {
 	let log2 = log.clone();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Messages,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "claude-haiku-4-5-20251001".into(),
-			original_model: None,
 			provider: "anthropic".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -4146,16 +4492,12 @@ async fn messages_passthrough_stream_captures_tool_calls() {
 	let log2 = log.clone();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Messages,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "claude-haiku-4-5-20251001".into(),
-			original_model: None,
 			provider: "anthropic".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -4202,16 +4544,12 @@ async fn responses_passthrough_stream_captures_completion_and_tool_calls() {
 	let log2 = log.clone();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Responses,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "gpt-4.1-mini".into(),
-			original_model: None,
 			provider: "openai".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -4266,16 +4604,12 @@ data: [DONE]
 	let log = AsyncLog::default();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Responses,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "gpt-5".into(),
-			original_model: None,
 			provider: "openai".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -4304,16 +4638,12 @@ async fn responses_passthrough_stream_skips_completion_when_disabled() {
 	let log2 = log.clone();
 	let llmresp = LLMInfo {
 		request: LLMRequest {
-			input_tokens: None,
 			input_format: InputFormat::Responses,
 			cache_convention: CacheTokenConvention::pending(),
 			request_model: "gpt-4.1-mini".into(),
-			original_model: None,
 			provider: "openai".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		},
 		response: LLMResponse::default(),
 	};
@@ -4364,6 +4694,7 @@ fn vertex_gemini_stream_log() -> (AsyncLog<LLMInfo>, AsyncLog<LLMInfo>) {
 			params: Default::default(),
 			prompt: None,
 			provider_state: None,
+			gemini_json_stream: false,
 		},
 		response: LLMResponse::default(),
 	}));
@@ -4531,6 +4862,7 @@ fn amend_info(
 			params: Default::default(),
 			prompt: None,
 			provider_state: None,
+			gemini_json_stream: false,
 		},
 		response: LLMResponse {
 			input_tokens: response_input,
@@ -4599,6 +4931,141 @@ fn amend_tokens_counts_full_response_when_request_was_not_counted() {
 		1050,
 		"uncounted request charges the full cache-inclusive input plus output"
 	);
+}
+
+#[test]
+fn responses_to_completions_media_parts_per_provider() {
+	let image = json!({
+		"type": "input_image",
+		"image_url": "data:image/png;base64,AAAA",
+		"detail": "original"
+	});
+	let file = json!({
+		"type": "input_file",
+		"file_data": "data:application/pdf;base64,JVBERi0=",
+		"filename": "report.pdf",
+		"prompt_cache_breakpoint": {"mode": "explicit"}
+	});
+	let rendered: serde_json::Map<String, Value> = [
+		(
+			"gemini",
+			AIProvider::Gemini(gemini::Provider {
+				model_override: None,
+			}),
+		),
+		("vertex", vertex_provider("google/gemini-2.5-flash")),
+		(
+			"custom",
+			custom_provider(custom::ProviderFormat::Completions),
+		),
+	]
+	.into_iter()
+	.map(|(name, provider)| {
+		let parts = json!({
+			"image": render_as_completions_part(&provider, image.clone()).unwrap(),
+			"file": render_as_completions_part(&provider, file.clone()).unwrap(),
+		});
+		(name.to_string(), parts)
+	})
+	.collect();
+	insta::assert_json_snapshot!(rendered, @r#"
+	{
+	  "gemini": {
+	    "image": {
+	      "type": "image_url",
+	      "image_url": {
+	        "url": "data:image/png;base64,AAAA",
+	        "detail": "original"
+	      }
+	    },
+	    "file": {
+	      "type": "image_url",
+	      "image_url": {
+	        "url": "data:application/pdf;base64,JVBERi0="
+	      },
+	      "prompt_cache_breakpoint": {
+	        "mode": "explicit"
+	      }
+	    }
+	  },
+	  "vertex": {
+	    "image": {
+	      "type": "image_url",
+	      "image_url": {
+	        "url": "data:image/png;base64,AAAA",
+	        "detail": "high"
+	      }
+	    },
+	    "file": {
+	      "type": "image_url",
+	      "image_url": {
+	        "url": "data:application/pdf;base64,JVBERi0="
+	      },
+	      "prompt_cache_breakpoint": {
+	        "mode": "explicit"
+	      }
+	    }
+	  },
+	  "custom": {
+	    "image": {
+	      "type": "image_url",
+	      "image_url": {
+	        "url": "data:image/png;base64,AAAA",
+	        "detail": "original"
+	      }
+	    },
+	    "file": {
+	      "type": "file",
+	      "file": {
+	        "file_data": "data:application/pdf;base64,JVBERi0=",
+	        "filename": "report.pdf"
+	      },
+	      "prompt_cache_breakpoint": {
+	        "mode": "explicit"
+	      }
+	    }
+	  }
+	}
+	"#);
+}
+
+#[rstest::rstest]
+#[case::file_id_only(json!({"type": "input_file", "file_id": "file-abc"}))]
+#[case::base64_without_data_url(
+	json!({"type": "input_file", "file_data": "JVBERi0=", "filename": "report.pdf"})
+)]
+fn responses_to_completions_rejects_files_google_cannot_read(#[case] file: Value) {
+	let gemini = AIProvider::Gemini(gemini::Provider {
+		model_override: None,
+	});
+	let result = render_as_completions_part(&gemini, file);
+	assert!(
+		matches!(&result, Err(AIError::UnsupportedConversion(reason)) if reason.contains("data URL")),
+		"{result:?}"
+	);
+}
+
+fn render_as_completions_part(provider: &AIProvider, part: Value) -> Result<Value, AIError> {
+	let request = serde_json::from_value(json!({
+		"model": "m",
+		"input": [{"role": "user", "content": [part]}]
+	}))
+	.unwrap();
+	let rendered = ChatTranslation {
+		input: InputFormat::Responses,
+		output: ChatFormat::OpenAICompletions,
+	}
+	.render_request(
+		types::ChatRequest::Responses(request),
+		&ChatRequestContext {
+			provider,
+			headers: &HeaderMap::new(),
+			prompt_caching: None,
+			catalog: None,
+		},
+	)?;
+	let body: Value = serde_json::from_slice(&rendered.body).unwrap();
+	Ok(body["messages"][0]["content"][0].clone())
 }
 
 fn vertex_provider(model: &str) -> AIProvider {
@@ -5029,6 +5496,7 @@ fn vertex_gemini_messages_streaming_setup_request_adds_alt_sse() {
 		params: Default::default(),
 		prompt: None,
 		provider_state: Some(ProviderState::VertexGemini),
+		gemini_json_stream: false,
 	};
 	let mut req = crate::http::tests_common::request(
 		"https://us-central1-aiplatform.googleapis.com/v1/messages",
@@ -5107,6 +5575,235 @@ fn setup_request_drops_client_query_when_messages_translate_to_native_gemini() {
 				"provider {} (streaming: {streaming})",
 				provider.provider(),
 			);
+		}
+	}
+}
+
+#[tokio::test]
+async fn provider_with_empty_service_fails_over_to_next_priority() {
+	use crate::test_helpers::proxymock::{
+		BIND_KEY, basic_named_route, body_mock, send_request_body, setup_proxy_test, simple_bind,
+	};
+	use crate::types::agent::{Backend, ResourceName};
+	use crate::types::discovery::{NamespacedHostname, Service};
+	use crate::types::loadbalancer::EndpointSet;
+
+	let upstream = body_mock(include_bytes!(
+		"../../../llm/src/tests/response/completions/basic.json"
+	))
+	.await;
+	let provider = |name: &str, provider_backend| NamedAIProvider {
+		name: name.into(),
+		provider: AIProvider::Custom(custom::Provider {
+			model_override: None,
+			provider_override: None,
+			formats: vec![custom::ProviderFormatConfig {
+				format: custom::ProviderFormat::Completions,
+				path: None,
+			}],
+		}),
+		provider_backend: Some(provider_backend),
+		host_override: None,
+		path_override: None,
+		path_prefix: None,
+		tokenize: false,
+		inline_policies: vec![],
+	};
+	let empty = NamespacedHostname {
+		namespace: "default".into(),
+		hostname: "empty.default.svc.cluster.local".into(),
+	};
+	let providers = EndpointSet::new(vec![
+		vec![(
+			"empty".into(),
+			provider(
+				"empty",
+				SimpleBackendReference::Service {
+					name: empty.clone(),
+					port: 80,
+				},
+			),
+		)],
+		vec![(
+			"backup".into(),
+			provider(
+				"backup",
+				SimpleBackendReference::Backend(strng::format!("/{}", upstream.address())),
+			),
+		)],
+	]);
+	let t = setup_proxy_test("{}")
+		.unwrap()
+		.with_backend(*upstream.address())
+		.with_bind(simple_bind())
+		.with_raw_backend(
+			Backend::AI(
+				ResourceName::new("llm".into(), "".into()),
+				AIBackend::new(providers),
+			)
+			.into(),
+		)
+		.with_route(basic_named_route(strng::literal!("/llm")));
+	t.pi
+		.stores
+		.discovery
+		.sync_local(
+			vec![Service {
+				name: "empty".into(),
+				namespace: empty.namespace.clone(),
+				hostname: empty.hostname.clone(),
+				ports: std::collections::HashMap::from([(80, 80)]),
+				..Default::default()
+			}],
+			vec![],
+			Default::default(),
+		)
+		.unwrap();
+
+	let res = send_request_body(
+		t.serve_http(BIND_KEY),
+		::http::Method::POST,
+		"http://lo/v1/chat/completions",
+		include_bytes!("../../../llm/src/tests/requests/completions/basic.json"),
+	)
+	.await;
+	assert_eq!(res.status(), 200);
+	assert_eq!(upstream.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn provider_health_tracks_epp_failure_and_fail_open() {
+	use std::collections::HashMap;
+
+	use crate::http::ext_proc::{FailureMode, InferenceRouting, InferenceRoutingDestinationMode};
+	use crate::store::LocalWorkload;
+	use crate::test_helpers::proxymock::{
+		BIND_KEY, basic_named_route, body_mock, send_request_body, setup_proxy_test, simple_bind,
+	};
+	use crate::types::agent::{Backend, BackendTrafficPolicy, ResourceName};
+	use crate::types::discovery::{NamespacedHostname, Service, Workload};
+	use crate::types::loadbalancer::EndpointSet;
+
+	for mode in [FailureMode::FailClosed, FailureMode::FailOpen] {
+		let primary = body_mock(include_bytes!(
+			"../../../llm/src/tests/response/completions/basic.json"
+		))
+		.await;
+		let backup = body_mock(include_bytes!(
+			"../../../llm/src/tests/response/completions/basic.json"
+		))
+		.await;
+		let service = NamespacedHostname {
+			namespace: "default".into(),
+			hostname: "model.default.svc.cluster.local".into(),
+		};
+		let provider = |name: &str, provider_backend, inline_policies| NamedAIProvider {
+			name: name.into(),
+			provider: AIProvider::Custom(custom::Provider {
+				model_override: None,
+				provider_override: None,
+				formats: vec![custom::ProviderFormatConfig {
+					format: custom::ProviderFormat::Completions,
+					path: None,
+				}],
+			}),
+			provider_backend: Some(provider_backend),
+			host_override: None,
+			path_override: None,
+			path_prefix: None,
+			tokenize: false,
+			inline_policies,
+		};
+		let providers = EndpointSet::new(vec![
+			vec![(
+				"primary".into(),
+				provider(
+					"primary",
+					SimpleBackendReference::Service {
+						name: service.clone(),
+						port: 8000,
+					},
+					vec![BackendTrafficPolicy::InferenceRouting(InferenceRouting {
+						target: Arc::new(SimpleBackendReference::InlineBackend(Target::Address(
+							"127.0.0.1:1".parse().unwrap(),
+						))),
+						destination_mode: InferenceRoutingDestinationMode::Validated,
+						failure_mode: mode,
+					})],
+				),
+			)],
+			vec![(
+				"backup".into(),
+				provider(
+					"backup",
+					SimpleBackendReference::Backend(strng::format!("/{}", backup.address())),
+					vec![],
+				),
+			)],
+		]);
+		let primary_info = providers
+			.find_endpoint(|provider, info| (provider.name.as_str() == "primary").then(|| info.clone()))
+			.unwrap();
+		let t = setup_proxy_test("{}")
+			.unwrap()
+			.with_backend(*backup.address())
+			.with_bind(simple_bind())
+			.with_raw_backend(
+				Backend::AI(
+					ResourceName::new("llm".into(), "".into()),
+					AIBackend::new(providers),
+				)
+				.into(),
+			)
+			.with_route(basic_named_route(strng::literal!("/llm")));
+		let backend_addr = *primary.address();
+		t.pi
+			.stores
+			.discovery
+			.sync_local(
+				vec![Service {
+					name: "model".into(),
+					namespace: service.namespace.clone(),
+					hostname: service.hostname.clone(),
+					ports: HashMap::from([(8000, backend_addr.port())]),
+					..Default::default()
+				}],
+				vec![LocalWorkload {
+					workload: Workload {
+						uid: "model-wl".into(),
+						workload_ips: vec![backend_addr.ip()],
+						..Default::default()
+					},
+					services: HashMap::from([(
+						format!("default/{}", service.hostname),
+						HashMap::from([(8000, backend_addr.port())]),
+					)]),
+				}],
+				Default::default(),
+			)
+			.unwrap();
+
+		let send = || {
+			send_request_body(
+				t.serve_http(BIND_KEY),
+				::http::Method::POST,
+				"http://lo/v1/chat/completions",
+				include_bytes!("../../../llm/src/tests/requests/completions/basic.json"),
+			)
+		};
+		let first = send().await;
+		if mode == FailureMode::FailOpen {
+			assert_eq!(first.status(), 200);
+			assert_eq!(primary.received_requests().await.unwrap().len(), 1);
+			assert_eq!(primary_info.consecutive_failures(), 0);
+			assert_eq!(primary_info.times_ejected(), 0);
+		} else {
+			assert!(first.status().is_server_error());
+			assert_eq!(primary_info.consecutive_failures(), 1);
+			assert_eq!(primary_info.times_ejected(), 1);
+			let second = send().await;
+			assert_eq!(second.status(), 200);
+			assert_eq!(backup.received_requests().await.unwrap().len(), 1);
 		}
 	}
 }

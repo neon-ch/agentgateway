@@ -57,6 +57,8 @@ fn eval_non_static(expr: &str, f: impl FnOnce(Value<'_>)) -> anyhow::Result<()> 
 fn with() {
 	let expr = r#"[1,2].with(a, a + a)"#;
 	assert(json!([1, 2, 1, 2]), expr);
+	let expr = r#"cel.bind(a, [1,2], a + a)"#;
+	assert(json!([1, 2, 1, 2]), expr);
 
 	// with() should not materialize
 	eval_non_static("vars.with(v, v)", |r| {
@@ -100,6 +102,178 @@ fn unvalidated_jwt_payload() {
 
 	assert_fails(r#"unvalidatedJwtPayload("not-a-jwt")"#);
 	assert_fails(r#"unvalidatedJwtPayload("a.b.c")"#);
+}
+
+#[test]
+fn recurse() {
+	let chain = r#"{"v": 1, "next": {"v": 2, "next": {"v": 3}}}"#;
+	assert(json!([{"v": 1}]), r#"{"v": 1}.recurse("next")"#);
+	assert(
+		json!([
+			{"v": 1, "next": {"v": 2, "next": {"v": 3}}},
+			{"v": 2, "next": {"v": 3}},
+			{"v": 3},
+		]),
+		&format!(r#"{chain}.recurse("next")"#),
+	);
+	assert(
+		json!([1, 2, 3]),
+		&format!(r#"{chain}.recurse("next").map(n, n.v)"#),
+	);
+	assert(
+		json!(true),
+		&format!(r#"{chain}.recurse("next").all(n, n.v < 4)"#),
+	);
+	assert(
+		json!(false),
+		&format!(r#"{chain}.recurse("next").all(n, n.v < 3)"#),
+	);
+
+	let deep = (1..40).fold(r#"{"v": 0}"#.to_string(), |inner, i| {
+		format!(r#"{{"v": {i}, "next": {inner}}}"#)
+	});
+	assert(json!(40), &format!(r#"size({deep}.recurse("next"))"#));
+
+	assert_fails(r#"{"v": 1, "next": "x"}.recurse("next")"#);
+	assert_fails(r#"{"v": 1, "next": null}.recurse("next")"#);
+	assert_fails(r#"{"v": 1, "next": [{"v": 2}]}.recurse("next")"#);
+	assert_fails(r#""x".recurse("next")"#);
+	assert_fails(r#"{"v": 1}.recurse(1)"#);
+}
+
+#[test]
+fn recurse_dynamic() {
+	let eval_data = |data: serde_json::Value, expr: &str| {
+		let prog = Program::compile(expr).unwrap();
+		let mut c = Context::default();
+		insert_all(&mut c);
+		let resolver = context::SingleVarResolver::new(
+			&context::DefaultVariableResolver,
+			"data",
+			Value::Dynamic(DynamicValue::new(&data)),
+		);
+		Value::resolve(prog.expression(), &c, &resolver).map(|v| {
+			if expr.ends_with(".recurse(\"next\")") {
+				// Nodes are views over the input, not copies.
+				let Value::List(l) = &v else { panic!("{v:?}") };
+				assert!(l.as_ref().iter().all(|n| matches!(n, Value::Dynamic(_))));
+			}
+			v.json().unwrap()
+		})
+	};
+
+	let chain = json!({"v": 1, "next": {"v": 2, "next": {"v": 3}}});
+	assert_eq!(
+		json!([{"v": 1, "next": {"v": 2, "next": {"v": 3}}}, {"v": 2, "next": {"v": 3}}, {"v": 3}]),
+		eval_data(chain.clone(), r#"data.recurse("next")"#).unwrap()
+	);
+	assert_eq!(
+		json!([{"v": 1}]),
+		eval_data(json!({"v": 1}), r#"data.recurse("next")"#).unwrap()
+	);
+	assert_eq!(
+		json!([1, 2, 3]),
+		eval_data(chain.clone(), r#"data.recurse("next").map(n, n.v)"#).unwrap()
+	);
+	assert_eq!(
+		json!([2, 3]),
+		eval_data(chain, r#"data.next.recurse("next").map(n, n.v)"#).unwrap()
+	);
+
+	let deep = (1..200).fold(json!({"v": 0}), |inner, i| json!({"v": i, "next": inner}));
+	assert_eq!(
+		json!(200),
+		eval_data(deep, r#"size(data.recurse("next"))"#).unwrap()
+	);
+
+	let err = eval_data(
+		json!({"v": 1, "next": [{"v": 2}]}),
+		r#"data.recurse("next")"#,
+	)
+	.unwrap_err();
+	assert!(err.to_string().contains("got 'list'"), "{err}");
+	for data in [
+		json!({"v": 1, "next": "x"}),
+		json!({"v": 1, "next": null}),
+		json!("x"),
+		json!([{"v": 1}]),
+	] {
+		assert!(
+			eval_data(data.clone(), r#"data.recurse("next")"#).is_err(),
+			"{data}"
+		);
+	}
+}
+
+#[test]
+fn recurse_materializes_only_last_dynamic_node() {
+	let chain = Node::chain(3);
+	let prog = Program::compile(r#"data.recurse("next")"#).unwrap();
+	let mut c = Context::default();
+	insert_all(&mut c);
+	let resolver = context::SingleVarResolver::new(
+		&context::DefaultVariableResolver,
+		"data",
+		Value::Dynamic(DynamicValue::new(&chain)),
+	);
+	let Value::List(l) = Value::resolve(prog.expression(), &c, &resolver).unwrap() else {
+		panic!("expected a list");
+	};
+	assert_eq!(3, l.as_ref().len());
+	assert_eq!(vec![0, 0, 1], chain.materialize_counts());
+}
+
+/// A dynamic linked list that counts how often each node is materialized.
+#[derive(Debug)]
+struct Node {
+	v: i64,
+	next: Option<Box<Node>>,
+	materialized: std::sync::atomic::AtomicUsize,
+}
+
+impl Node {
+	fn chain(len: i64) -> Node {
+		(0..len)
+			.rev()
+			.fold(None, |next, v| {
+				Some(Node {
+					v,
+					next: next.map(Box::new),
+					materialized: Default::default(),
+				})
+			})
+			.unwrap()
+	}
+
+	fn materialize_counts(&self) -> Vec<usize> {
+		let mut counts = Vec::new();
+		let mut node = Some(self);
+		while let Some(n) = node {
+			counts.push(n.materialized.load(std::sync::atomic::Ordering::Relaxed));
+			node = n.next.as_deref();
+		}
+		counts
+	}
+}
+
+impl cel::types::dynamic::DynamicType for Node {
+	fn materialize(&self) -> Value<'_> {
+		self
+			.materialized
+			.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+		cel::to_value(json!({"v": self.v})).unwrap()
+	}
+
+	fn field(&self, field: &str) -> Option<Value<'_>> {
+		match field {
+			"v" => Some(Value::Int(self.v)),
+			"next" => self
+				.next
+				.as_deref()
+				.map(|n| Value::Dynamic(DynamicValue::new(n))),
+			_ => None,
+		}
+	}
 }
 
 #[test]
@@ -460,6 +634,21 @@ fn merge_maps() {
 }
 
 #[test]
+fn lists() {
+	assert(json!([2, 3]), "[1, 2, 3, 4].slice(1, 3)");
+	assert(json!([]), "[1, 2, 3, 4].slice(4, 4)");
+	assert_fails("[1, 2, 3, 4].slice(1, 5)");
+	assert(json!([1, 2]), "[1, 2, 1, 2].distinct()");
+	assert(json!([3, 2, 1]), "[1, 2, 3].reverse()");
+	assert(json!(["a", "b", "c"]), "['c', 'a', 'b'].sort()");
+	assert_fails("[1, 1u].sort()");
+	assert(
+		json!(["b", "a", "c"]),
+		"[{'n': 'a', 'k': 2}, {'n': 'b', 'k': 1}, {'n': 'c', 'k': 2}].sortBy(e, e.k).map(e, e.n)",
+	);
+}
+
+#[test]
 fn json_merge_preserves_key_order() {
 	let body = r#"{
 		"model": "random",
@@ -523,11 +712,11 @@ fn ip() {
 	let expr = r#"isIP('192.168.0.1.0')"#;
 	assert(json!(false), expr);
 
-	// let expr = r#"ip.isCanonical("127.0.0.1")"#;
-	// assert(json!(true), expr);
-	//
-	// let expr = r#"ip.isCanonical("127.0.0.1.0")"#;
-	// assert_fails(expr);
+	let expr = r#"ip.isCanonical("127.0.0.1")"#;
+	assert(json!(true), expr);
+
+	let expr = r#"ip.isCanonical("127.0.0.1.0")"#;
+	assert_fails(expr);
 
 	let expr = r#"ip("192.168.0.1").family()"#;
 	assert(json!(4), expr);
@@ -572,14 +761,14 @@ fn ip() {
 	let expr = r#"isIP("2001:db8:::68")"#;
 	assert(json!(false), expr);
 
-	// let expr = r#"ip.isCanonical("2001:db8::68")"#;
-	// assert(json!(true), expr);
-	//
-	// let expr = r#"ip.isCanonical("2001:DB8::68")"#;
-	// assert(json!(false), expr);
-	//
-	// let expr = r#"ip.isCanonical("2001:db8:::68")"#;
-	// assert_fails(expr);
+	let expr = r#"ip.isCanonical("2001:db8::68")"#;
+	assert(json!(true), expr);
+
+	let expr = r#"ip.isCanonical("2001:DB8::68")"#;
+	assert(json!(false), expr);
+
+	let expr = r#"ip.isCanonical("2001:db8:::68")"#;
+	assert_fails(expr);
 
 	let expr = r#"ip("2001:db8::68").family()"#;
 	assert(json!(6), expr);
@@ -614,9 +803,13 @@ fn ip() {
 	let expr = r#"ip("ff00::1").isGlobalUnicast()"#;
 	assert(json!(false), expr);
 
-	// Type conversion test. TODO
-	// let expr = r#"string(ip("192.168.0.1"))"#;
-	// assert(json!("192.168.0.1"), expr);
+	let expr = r#"ip("fd00::1").isGlobalUnicast()"#;
+	assert(json!(true), expr);
+
+	let expr = r#"string(ip("192.168.0.1"))"#;
+	assert(json!("192.168.0.1"), expr);
+	let expr = r#"string(cidr("192.168.0.0/24"))"#;
+	assert(json!("192.168.0.0/24"), expr);
 
 	let expr = r#"isIP(cidr("192.168.0.0/24"))"#;
 	assert_fails(expr);
@@ -626,6 +819,11 @@ fn ip() {
 fn cidr() {
 	let expr = r#"cidr('127.0.0.1/8')"#;
 	assert(json!("127.0.0.1/8"), expr);
+
+	let expr = r#"isCIDR('127.0.0.1/8')"#;
+	assert(json!(true), expr);
+	let expr = r#"isCIDR('127.0.0.1')"#;
+	assert(json!(false), expr);
 
 	let expr = r#"cidr('127.0.0.1/8').containsIP(ip('127.0.0.1'))"#;
 	assert(json!(true), expr);
@@ -650,6 +848,8 @@ fn cidr() {
 	assert(json!(128), expr);
 
 	let expr = r#"cidr('127.0.0.1/8').containsIP('127.0.0.1')"#;
+	assert(json!(true), expr);
+	let expr = r#"cidr('127.0.0.1/8').containsCIDR('127.0.0.1/27')"#;
 	assert(json!(true), expr);
 }
 

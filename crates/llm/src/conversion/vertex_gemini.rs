@@ -60,6 +60,7 @@ pub fn passthrough_stream(
 				}
 			});
 		}
+		record_provider_chunk(&log, &chunk);
 		if let Some(um) = &chunk.usage_metadata {
 			let (prompt, completion, total) = um.counts();
 			log.update(|r| {
@@ -199,6 +200,18 @@ fn reorder_function_responses(
 	}
 }
 
+fn record_provider_chunk(log: &crate::StreamingUsageGuard, chunk: &vg::GenerateContentResponse) {
+	if let Some(id) = &chunk.response_id {
+		log.update(|r| r.response.response_id = Some(strng::new(id)));
+	}
+	for (i, candidate) in chunk.candidates.iter().enumerate() {
+		if let Some(reason) = &candidate.finish_reason {
+			let index = candidate.index.map_or(i, |index| index as usize);
+			log.update(|r| r.response.set_finish_reason(index, strng::new(reason)));
+		}
+	}
+}
+
 /// Gemini 3 takes a coarse thinking level where 2.5 takes a token budget; the two are mutually
 /// exclusive on the wire.
 fn thinking_level_config(level: &str) -> vg::ThinkingConfig {
@@ -225,6 +238,24 @@ fn wrap_tool_declarations(decls: Vec<vg::FunctionDeclaration>) -> Vec<vg::Tool> 
 			function_declarations: decls,
 			rest: Default::default(),
 		}]
+	}
+}
+
+/// Convert an Anthropic image source JSON value into a URL string.
+/// Base64 sources become `data:` URIs; URL sources pass through directly.
+fn anthropic_source_to_url(source: &serde_json::Value) -> Option<String> {
+	let source_type = source.get("type")?.as_str()?;
+	match source_type {
+		"base64" => {
+			let media_type = source.get("media_type")?.as_str()?;
+			let data = source.get("data")?.as_str()?;
+			Some(format!("data:{media_type};base64,{data}"))
+		},
+		"url" => {
+			let url = source.get("url")?.as_str()?;
+			Some(url.to_string())
+		},
+		_ => None,
 	}
 }
 
@@ -277,14 +308,13 @@ pub mod from_completions {
 			mime_from_ext_token(hint).map(str::to_string)
 		}
 	}
-	pub fn translate(req: &types::completions::Request, is_vertex: bool) -> Result<Vec<u8>, AIError> {
-		let out = build_request(req, is_vertex)?;
+	pub fn translate(req: &types::completions::Request) -> Result<Vec<u8>, AIError> {
+		let out = build_request(req)?;
 		serde_json::to_vec(&out).map_err(AIError::RequestMarshal)
 	}
 
 	fn build_request(
 		req: &types::completions::Request,
-		is_vertex: bool,
 	) -> Result<vg::GenerateContentRequest, AIError> {
 		let model = req
 			.model
@@ -312,7 +342,7 @@ pub mod from_completions {
 
 		let tools = build_tools(req);
 		let tool_config = build_tool_config(req);
-		let generation_config = build_generation_config(req, model, is_vertex);
+		let generation_config = build_generation_config(req, model);
 
 		let (cached_content, safety_settings, labels) = super::apply_rest_extras(&req.rest);
 		let (system_instruction, tools, tool_config) =
@@ -690,9 +720,10 @@ pub mod from_completions {
 					.get("description")
 					.and_then(Value::as_str)
 					.map(str::to_string),
-				parameters: f
+				parameters_json_schema: f
 					.get("parameters")
-					.map(|s| normalize_gemini_schema(s, false)),
+					.filter(|v| !v.is_null())
+					.map(normalize_gemini_schema),
 				rest: Default::default(),
 			})
 			.collect();
@@ -738,7 +769,6 @@ pub mod from_completions {
 	fn build_generation_config(
 		req: &types::completions::Request,
 		model: &str,
-		is_vertex: bool,
 	) -> Option<vg::GenerationConfig> {
 		let stop_sequences = match &req.stop {
 			Some(Value::String(s)) => vec![s.clone()],
@@ -750,7 +780,7 @@ pub mod from_completions {
 			_ => Vec::new(),
 		};
 
-		let (response_mime_type, response_schema) = response_format(req, is_vertex);
+		let (response_mime_type, response_json_schema) = response_format(req);
 		let thinking_config = thinking_config(req, model);
 
 		let cfg = vg::GenerationConfig {
@@ -768,7 +798,8 @@ pub mod from_completions {
 			candidate_count: req.rest.get("n").and_then(Value::as_u64).map(|v| v as u32),
 			seed: req.seed,
 			response_mime_type,
-			response_schema,
+			response_schema: None,
+			response_json_schema,
 			thinking_config,
 			rest: Default::default(),
 		};
@@ -780,181 +811,94 @@ pub mod from_completions {
 		}
 	}
 
-	fn response_format(
-		req: &types::completions::Request,
-		is_vertex: bool,
-	) -> (Option<String>, Option<Value>) {
+	fn response_format(req: &types::completions::Request) -> (Option<String>, Option<Value>) {
 		let Some(rf) = req.rest.get("response_format") else {
 			return (None, None);
 		};
 		match rf.get("type").and_then(Value::as_str) {
 			Some("json_object") => (Some("application/json".into()), None),
 			Some("json_schema") => {
-				// Unwrap OpenAI's {schema, strict, name, description} and normalize the bare schema.
-				// Vertex AI accepts additionalProperties in responseSchema; the Gemini API does not.
+				// Unwrap OpenAI's {schema, strict, name, description}. `responseJsonSchema` accepts
+				// raw JSON Schema ($defs/$ref/anyOf/additionalProperties) on both the Gemini API and
+				// Vertex AI, so the schema passes through unchanged — no normalization needed.
 				let schema = rf
 					.get("json_schema")
 					.and_then(|js| js.get("schema"))
-					.map(|s| normalize_gemini_schema(s, is_vertex));
+					.cloned();
 				(Some("application/json".into()), schema)
 			},
 			_ => (None, None),
 		}
 	}
 
-	// Gemini's responseSchema / functionDeclarations[].parameters accept only a subset of JSON Schema.
-	// The normalization below is ported from litellm's `_build_vertex_schema` (BerriAI/litellm, MIT).
-	//
-	// Authoritative field list: google/ai/generativelanguage/v1beta/content.proto — Schema message.
-	// Cross-checked against litellm/types/llms/vertex_ai.py Schema TypedDict (both MIT-licensed).
-
-	/// Schema fields Gemini accepts. `enum` is dropped on non-string types.
-	const ALLOWED_SCHEMA_FIELDS: &[&str] = &[
-		"type",
-		"format",
-		"description",
-		"title",
-		"nullable",
-		"enum",
-		"items",
-		"properties",
-		"required",
-		"anyOf",
-		"default",
-		"minLength",
-		"maxLength",
-		"pattern",
-		"minimum",
-		"maximum",
-		"minItems",
-		"maxItems",
-		"minProperties",
-		"maxProperties",
-		"example",
-		"additionalProperties",
-		"propertyOrdering",
-	];
-
-	/// Normalize an OpenAI JSON Schema into the Gemini/Vertex subset.
-	///
-	/// Set `preserve_ap` to `true` for Vertex AI `responseSchema` — Vertex accepts
-	/// `additionalProperties`. Set it to `false` for the Gemini API `responseSchema` and for
-	/// `functionDeclarations[].parameters` (both reject the key).
-	pub(super) fn normalize_gemini_schema(schema: &Value, preserve_ap: bool) -> Value {
+	/// Rewrite the JSON Schema keywords that `parametersJsonSchema` accepts but does not enforce:
+	/// `allOf` is flattened into its parent and `const` becomes a single-value `enum`.
+	pub(super) fn normalize_gemini_schema(schema: &Value) -> Value {
+		let mut defs = serde_json::Map::new();
+		for key in ["$defs", "definitions"] {
+			if let Some(Value::Object(d)) = schema.get(key) {
+				defs.extend(d.clone());
+			}
+		}
 		let mut out = schema.clone();
-		let defs = take_defs(&mut out);
-		inline_refs(&mut out, &defs, &mut Vec::new());
-		clean_schema_node(&mut out, preserve_ap);
+		normalize_schema_node(&mut out, &defs, &mut Vec::new());
+		for key in ["$defs", "definitions"] {
+			if let Some(Value::Object(children)) = out.get_mut(key) {
+				for (name, v) in children.iter_mut() {
+					normalize_schema_node(v, &defs, &mut vec![name.clone()]);
+				}
+			}
+		}
 		out
 	}
 
-	/// Move the top-level `$defs`/`definitions` out of `root` into a lookup map.
-	fn take_defs(root: &mut Value) -> serde_json::Map<String, Value> {
-		let mut defs = serde_json::Map::new();
-		if let Value::Object(map) = root {
-			for key in ["$defs", "definitions"] {
-				if let Some(Value::Object(obj)) = map.remove(key) {
-					defs.extend(obj);
-				}
-			}
-		}
-		defs
-	}
-
-	/// Visit each direct child schema (`items`, `properties`, `anyOf`, `allOf`, the schema form of
-	/// `additionalProperties`), shared by both passes so they recurse the same keywords.
-	/// (`clean_schema_node` flattens `allOf` first, so it is a no-op here.)
-	fn for_each_child_schema(
-		map: &mut serde_json::Map<String, Value>,
-		mut f: impl FnMut(&mut Value),
+	/// `chain` holds the `$defs` names inlined on the path from the root to `node`.
+	fn normalize_schema_node(
+		node: &mut Value,
+		defs: &serde_json::Map<String, Value>,
+		chain: &mut Vec<String>,
 	) {
-		if let Some(items) = map.get_mut("items") {
-			f(items);
-		}
-		if let Some(Value::Object(props)) = map.get_mut("properties") {
-			for v in props.values_mut() {
-				f(v);
-			}
-		}
-		for key in ["anyOf", "oneOf", "allOf"] {
-			if let Some(Value::Array(arr)) = map.get_mut(key) {
-				for v in arr.iter_mut() {
-					f(v);
-				}
-			}
-		}
-		// Boolean forms carry no subschema. An empty object means "anything goes" and must stay
-		// empty: recursing would let the typeless default rewrite it into {"type":"object"}.
-		if let Some(ap) = map.get_mut("additionalProperties")
-			&& ap.as_object().is_some_and(|o| !o.is_empty())
-		{
-			f(ap);
-		}
-	}
+		let Value::Object(map) = node else { return };
+		let chain_len = chain.len();
 
-	/// Inline `$ref` against `defs` (sibling keys win over the target) and drop `$defs`/`definitions`.
-	/// A `$ref` already on the resolution chain is left in place: Gemini cannot represent recursion,
-	/// but we must not loop.
-	fn inline_refs(node: &mut Value, defs: &serde_json::Map<String, Value>, chain: &mut Vec<String>) {
-		let ref_name = node
-			.get("$ref")
-			.and_then(Value::as_str)
-			.map(|r| r.rsplit('/').next().unwrap_or(r).to_string());
-		if let Some(name) = ref_name {
-			if chain.contains(&name) {
-				return;
-			}
-			if let Some(target) = defs.get(&name) {
-				let mut resolved = target.clone();
-				if let (Value::Object(rmap), Value::Object(orig)) = (&mut resolved, &*node) {
-					for (k, v) in orig.iter() {
-						if k != "$ref" {
-							rmap.insert(k.clone(), v.clone());
-						}
+		// `properties` is unioned by name and `required` is unioned; every other key is first-wins,
+		// with the parent's own keys ahead of any member's. A `$ref` that collides with the parent's
+		// stays in `allOf`. Members' own `allOf`s are appended to the parent's, so loop until none is
+		// left.
+		let mut unmerged = Vec::new();
+		while let Some(Value::Array(members)) = map.remove("allOf") {
+			// A lone member keeps its `$ref` unless the parent has one. Otherwise members can only be
+			// merged by inlining their targets. A target already inlined into this node is dropped; one
+			// inlined further up `chain` is recursive and stays a `$ref`.
+			let inline_refs = members.len() > 1 || map.contains_key("$ref");
+			for mut m in members {
+				while inline_refs
+					&& let Some(name) = m
+						.get("$ref")
+						.and_then(Value::as_str)
+						.and_then(|r| {
+							r.strip_prefix("#/$defs/")
+								.or_else(|| r.strip_prefix("#/definitions/"))
+						})
+						.map(str::to_string)
+					&& let Value::Object(mm) = &mut m
+				{
+					if chain[chain_len..].contains(&name) {
+						mm.remove("$ref");
+						break;
 					}
+					if chain.contains(&name) {
+						break;
+					}
+					let Some(Value::Object(target)) = defs.get(&name) else {
+						break;
+					};
+					mm.remove("$ref");
+					for (k, v) in target {
+						mm.entry(k.clone()).or_insert_with(|| v.clone());
+					}
+					chain.push(name);
 				}
-				chain.push(name);
-				inline_refs(&mut resolved, defs, chain);
-				chain.pop();
-				*node = resolved;
-			}
-			// Unknown ref: leave the node untouched.
-			return;
-		}
-
-		match node {
-			Value::Object(map) => {
-				// Nested $defs (top-level ones already taken).
-				map.remove("$defs");
-				map.remove("definitions");
-				for_each_child_schema(map, |v| inline_refs(v, defs, chain));
-			},
-			Value::Array(arr) => {
-				for v in arr.iter_mut() {
-					inline_refs(v, defs, chain);
-				}
-			},
-			_ => {},
-		}
-	}
-
-	/// One pass of the structural rewrites that can each surface further structural keywords on the
-	/// node: flatten `allOf`, collapse a nullable/single-member `anyOf`, lift `const` to an `enum`
-	/// typed by its value kind, and split a `type` array. Returns whether it changed the node, so the
-	/// caller can re-run it until stable (an anyOf member may carry an allOf, an allOf member a const).
-	fn rewrite_structural(map: &mut serde_json::Map<String, Value>) -> bool {
-		let mut changed = false;
-
-		// Flatten allOf into the parent. `properties` is unioned by name (first definition wins on a
-		// duplicate key, no recursive merge of the colliding sub-schemas) and `required` is unioned,
-		// so a multi-member allOf with disjoint fields keeps them all. Every other key is first-wins:
-		// a member carrying its own anyOf/oneOf/allOf can't be merged into a single node, so only the
-		// first is kept (best-effort, since Gemini has no allOf). The value type is checked before
-		// touching the parent so a malformed member (e.g. `properties: null`) can't inject an empty
-		// container.
-		if let Some(Value::Array(members)) = map.remove("allOf") {
-			changed = true;
-			for m in members {
 				let Value::Object(mm) = m else { continue };
 				for (k, v) in mm {
 					if k == "properties"
@@ -975,178 +919,46 @@ pub mod from_completions {
 								}
 							}
 						}
+					} else if k == "allOf"
+						&& let Value::Array(src) = v
+					{
+						if let Value::Array(dst) = map.entry("allOf").or_insert_with(|| json!([])) {
+							dst.extend(src);
+						}
+					} else if k == "$ref" && map.get("$ref").is_some_and(|r| r != &v) {
+						unmerged.push(json!({ "$ref": v }));
 					} else {
 						map.entry(k).or_insert(v);
 					}
 				}
 			}
 		}
+		if !unmerged.is_empty() {
+			map.insert("allOf".to_string(), Value::Array(unmerged));
+		}
 
-		// const -> single-value enum typed by the const's JSON kind (Gemini has no const). A
-		// non-string enum is dropped later by the enum-on-non-string rule, but the inferred type stays.
 		if let Some(c) = map.remove("const") {
-			changed = true;
-			let ty = const_value_type(&c);
 			map.insert("enum".to_string(), Value::Array(vec![c]));
-			map.entry("type".to_string()).or_insert_with(|| ty.into());
 		}
 
-		// oneOf -> anyOf. Gemini's Schema proto has any_of only and Vertex silently ignores oneOf, which
-		// leaves the node typeless and defaults it to an empty object. "Exactly one" and "at least one"
-		// only differ for overlapping members, and anyOf is the closest Gemini can express. A node that
-		// already carries an anyOf gets the members appended (best-effort, as with allOf).
-		if let Some(Value::Array(members)) = map.remove("oneOf") {
-			changed = true;
-			match map.get_mut("anyOf") {
-				Some(Value::Array(existing)) => existing.extend(members),
-				_ => {
-					map.insert("anyOf".to_string(), Value::Array(members));
-				},
+		for key in ["items", "additionalProperties"] {
+			if let Some(v) = map.get_mut(key) {
+				normalize_schema_node(v, defs, chain);
 			}
 		}
-
-		if let Some(Value::Array(types)) = map.get("type").cloned() {
-			changed = true;
-			let names: Vec<String> = types
-				.iter()
-				.filter_map(|t| t.as_str().map(String::from))
-				.collect();
-			let has_null = names.iter().any(|t| t == "null");
-			let non_null: Vec<String> = names.into_iter().filter(|t| t != "null").collect();
-			map.remove("type");
-			if has_null {
-				map.insert("nullable".to_string(), true.into());
-			}
-			match non_null.as_slice() {
-				[] => {},
-				[one] => {
-					map.insert("type".to_string(), one.clone().into());
-				},
-				many => {
-					let any_of = many.iter().map(|t| json!({ "type": t })).collect();
-					map.insert("anyOf".to_string(), Value::Array(any_of));
-				},
+		if let Some(Value::Object(children)) = map.get_mut("properties") {
+			for v in children.values_mut() {
+				normalize_schema_node(v, defs, chain);
 			}
 		}
-
-		// anyOf with a {type:null} branch -> nullable; collapse a single remaining member up. Only act
-		// when collapsible (a null branch or a single member) so genuine multi-member unions are left
-		// alone and the fixpoint terminates.
-		let collapsible = map
-			.get("anyOf")
-			.and_then(Value::as_array)
-			.map(|members| {
-				members.len() == 1
-					|| members
-						.iter()
-						.any(|m| m.get("type").and_then(Value::as_str) == Some("null"))
-			})
-			.unwrap_or(false);
-		if collapsible && let Some(Value::Array(members)) = map.remove("anyOf") {
-			changed = true;
-			let had_null = members
-				.iter()
-				.any(|m| m.get("type").and_then(Value::as_str) == Some("null"));
-			let non_null: Vec<Value> = members
-				.into_iter()
-				.filter(|m| m.get("type").and_then(Value::as_str) != Some("null"))
-				.collect();
-			if had_null {
-				map.insert("nullable".to_string(), true.into());
-			}
-			match non_null.len() {
-				0 => {},
-				1 => {
-					// Merge the lone member up; existing parent keys win (consistent with allOf).
-					if let Some(Value::Object(member)) = non_null.into_iter().next() {
-						for (k, v) in member {
-							map.entry(k).or_insert(v);
-						}
-					}
-				},
-				_ => {
-					map.insert("anyOf".to_string(), Value::Array(non_null));
-				},
-			}
-		}
-
-		changed
-	}
-
-	/// Gemini Schema `type` matching the JSON kind of a `const` value.
-	fn const_value_type(v: &Value) -> &'static str {
-		match v {
-			Value::String(_) => "string",
-			Value::Bool(_) => "boolean",
-			Value::Number(n) if n.is_f64() => "number",
-			Value::Number(_) => "integer",
-			Value::Array(_) => "array",
-			_ => "object",
-		}
-	}
-
-	/// Rewrite a single schema node and its children into Gemini's accepted shape.
-	fn clean_schema_node(node: &mut Value, preserve_ap: bool) {
-		let map = match node {
-			Value::Object(map) => map,
-			Value::Array(arr) => {
-				for v in arr.iter_mut() {
-					clean_schema_node(v, preserve_ap);
+		for key in ["anyOf", "oneOf", "prefixItems"] {
+			if let Some(Value::Array(children)) = map.get_mut(key) {
+				for v in children.iter_mut() {
+					normalize_schema_node(v, defs, chain);
 				}
-				return;
-			},
-			_ => return,
-		};
-
-		// A structural rewrite can surface further structural keywords on a merged node, so run them to
-		// a fixpoint before the scalar cleanups. Depth is bounded by serde_json's parse limit; the guard
-		// is only a safety net.
-		let mut guard = 0;
-		while rewrite_structural(map) && guard < 64 {
-			guard += 1;
-		}
-
-		// Gemini requires items on arrays.
-		if map.get("type").and_then(Value::as_str) == Some("array") && !map.contains_key("items") {
-			map.insert("items".to_string(), json!({ "type": "object" }));
-		}
-
-		// enum applies to string types only: drop it on an explicitly non-string type, but default a
-		// typeless enum to string rather than dropping the constraint and mistyping the node.
-		if map.contains_key("enum") {
-			match map.get("type").and_then(Value::as_str) {
-				Some("string") => {},
-				Some(_) => {
-					map.remove("enum");
-				},
-				None => {
-					map.insert("type".to_string(), "string".into());
-				},
 			}
 		}
-
-		// Default any remaining typeless, non-union, non-enum node to an object.
-		if !map.contains_key("type") && !map.contains_key("anyOf") && !map.contains_key("enum") {
-			map.insert("type".to_string(), "object".into());
-		}
-
-		for_each_child_schema(map, |v| clean_schema_node(v, preserve_ap));
-		// Gemini's Schema has no exclusive bounds and rejects the keywords outright; keep the bound
-		// as an inclusive one rather than dropping the constraint.
-		for (exclusive, inclusive) in [
-			("exclusiveMinimum", "minimum"),
-			("exclusiveMaximum", "maximum"),
-		] {
-			if let Some(v) = map.remove(exclusive)
-				&& v.is_number()
-				&& !map.contains_key(inclusive)
-			{
-				map.insert(inclusive.to_string(), v);
-			}
-		}
-		map.retain(|k, _| {
-			ALLOWED_SCHEMA_FIELDS.contains(&k.as_str()) && (preserve_ap || k != "additionalProperties")
-		});
+		chain.truncate(chain_len);
 	}
 
 	/// Model families that take a `thinkingLevel` string instead of an integer
@@ -1244,7 +1056,6 @@ pub mod from_messages {
 
 	use super::from_completions::{image_part, push_content, text_part, uses_thinking_levels};
 	use super::*;
-	use crate::conversion::completions::from_messages::anthropic_source_to_url;
 
 	pub fn translate(
 		req: &types::messages::Request,
@@ -1537,9 +1348,8 @@ pub mod from_messages {
 				types::messages::typed::Tool::Custom(t) => Some(vg::FunctionDeclaration {
 					name: t.name.clone(),
 					description: t.description.clone(),
-					parameters: Some(super::from_completions::normalize_gemini_schema(
+					parameters_json_schema: Some(super::from_completions::normalize_gemini_schema(
 						&t.input_schema,
-						false,
 					)),
 					rest: Default::default(),
 				}),
@@ -1584,16 +1394,14 @@ pub mod from_messages {
 	) -> Option<vg::GenerationConfig> {
 		use types::messages::typed as mt;
 
-		let (response_mime_type, response_schema) = req
+		let (response_mime_type, response_json_schema) = req
 			.output_config
 			.as_ref()
 			.and_then(|oc| oc.format.as_ref())
 			.map(|fmt| match fmt {
 				mt::OutputFormat::JsonSchema { schema } => (
 					Some("application/json".to_string()),
-					Some(super::from_completions::normalize_gemini_schema(
-						schema, false,
-					)),
+					Some(super::from_completions::normalize_gemini_schema(schema)),
 				),
 			})
 			.unwrap_or((None, None));
@@ -1611,7 +1419,8 @@ pub mod from_messages {
 			candidate_count: None,
 			seed: None,
 			response_mime_type,
-			response_schema,
+			response_schema: None,
+			response_json_schema,
 			thinking_config,
 			rest: Default::default(),
 		};
@@ -1635,7 +1444,7 @@ pub mod from_messages {
 		let budget_tokens = match req.output_config.as_ref().and_then(|oc| oc.effort) {
 			Some(effort) => crate::types::thinking_budget_for_anthropic_effort(effort),
 			None => match req.thinking.as_ref()? {
-				mt::ThinkingInput::Disabled {} => return None,
+				mt::ThinkingInput::Disabled {} | mt::ThinkingInput::BetweenTools {} => return None,
 				mt::ThinkingInput::Adaptive { .. } => {
 					// Gemini 3 adapts on its own when thinkingConfig is omitted; 2.5 needs an
 					// explicit -1 to mean dynamic.
@@ -1686,6 +1495,7 @@ pub mod to_completions {
 	use serde_json::Value;
 
 	use super::*;
+	use crate::conversion::ToolCallSource;
 	use crate::types::completions::typed as completions;
 	use crate::{StreamingUsageGuard, json, parse};
 
@@ -1698,7 +1508,13 @@ pub mod to_completions {
 		let typed = build_response(&resp);
 		let inner =
 			json::convert::<_, types::completions::Response>(&typed).map_err(AIError::ResponseParsing)?;
-		Ok(Box::new(inner))
+		Ok(Box::new(super::super::ProviderResponse {
+			response: inner,
+			usage: None,
+			id: resp.response_id.as_deref().map(strng::new),
+			finish_reasons: resp.finish_reasons(),
+			tool_calls: ToolCallSource::ClientResponse,
+		}))
 	}
 
 	#[derive(Default)]
@@ -1981,6 +1797,7 @@ pub mod to_completions {
 						name: Some(call.name.to_string()),
 						arguments: Some(encode_args(call.args)),
 					}),
+					extra_content: None,
 				});
 			}
 
@@ -2101,6 +1918,7 @@ pub mod to_completions {
 					}
 				});
 			}
+			record_provider_chunk(&log, &chunk);
 			if let Some(um) = &chunk.usage_metadata {
 				let (prompt, completion, total) = um.counts();
 				log.update(|r| {
@@ -2182,15 +2000,15 @@ pub mod to_completions {
 	}
 
 	/// Maps Gemini service tiers and Vertex traffic types to OpenAI service tiers.
-	fn openai_service_tier(um: &vg::UsageMetadata) -> Option<String> {
+	fn openai_service_tier(um: &vg::UsageMetadata) -> Option<completions::ServiceTier> {
 		let tier = match um.service_tier.as_deref().or(um.traffic_type.as_deref())? {
-			"standard" | "ON_DEMAND" => "default",
-			"flex" | "ON_DEMAND_FLEX" => "flex",
-			"priority" | "ON_DEMAND_PRIORITY" => "priority",
-			"PROVISIONED_THROUGHPUT" => "scale",
+			"standard" | "ON_DEMAND" => completions::ServiceTier::Default,
+			"flex" | "ON_DEMAND_FLEX" => completions::ServiceTier::Flex,
+			"priority" | "ON_DEMAND_PRIORITY" => completions::ServiceTier::Priority,
+			"PROVISIONED_THROUGHPUT" => completions::ServiceTier::Scale,
 			_ => return None,
 		};
-		Some(tier.to_string())
+		Some(tier)
 	}
 
 	fn build_usage(um: &vg::UsageMetadata) -> completions::Usage {

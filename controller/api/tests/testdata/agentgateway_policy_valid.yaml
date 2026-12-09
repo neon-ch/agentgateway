@@ -14,6 +14,51 @@ spec:
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
+  name: backend-tls-spiffe-federated-sans
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: dummy
+  backend:
+    tls:
+      certificateSource: SPIFFE
+      verifySubjectAltNames:
+        - spiffe://prod.example.com/ns/backend/sa/app
+        - spiffe://Prod_1.example/ns/backend/sa/app
+        - api.partner.example
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: backend-tls-spiffe-dns-sans
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: dummy
+  backend:
+    tls:
+      certificateSource: SPIFFE
+      verifySubjectAltNames:
+        - api.partner.example
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: backend-tls-spiffe-local-only
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: dummy
+  backend:
+    tls:
+      certificateSource: SPIFFE
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
   name: backend-tls-configmap-ca
 spec:
   targetRefs:
@@ -237,10 +282,10 @@ spec:
             identifier: guardrail
             version: DRAFT
             region: us-west-2
-            policies:
-              auth:
-                secretRef:
-                  name: bedrock-api-key
+          policies:
+            auth:
+              secretRef:
+                name: bedrock-api-key
 ---
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
@@ -259,12 +304,55 @@ spec:
             identifier: guardrail
             version: DRAFT
             region: us-west-2
-            policies:
-              auth:
-                key: test-key
-                location:
-                  header:
-                    name: X-Api-Key
+          policies:
+            auth:
+              key: test-key
+              location:
+                header:
+                  name: X-Api-Key
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: azure-content-safety-full
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: dummy
+  backend:
+    ai:
+      promptGuard:
+        request:
+        - azureContentSafety:
+            endpoint: my-resource.cognitiveservices.azure.com
+            failureMode: FailOpen
+            action: Audit
+            analyzeText:
+              severityThreshold: 4
+              apiVersion: "2024-09-01"
+              blocklistNames: [my-blocklist]
+              haltOnBlocklistHit: true
+            detectJailbreak: {}
+          policies:
+            auth:
+              azure:
+                workloadIdentity: {}
+        - azureContentSafety:
+            endpoint: my-resource.cognitiveservices.azure.com
+            detectJailbreak:
+              apiVersion: "2024-02-15-preview"
+        response:
+        - azureContentSafety:
+            endpoint: my-resource.cognitiveservices.azure.com
+            analyzeText: {}
+          policies:
+            auth:
+              secretRef:
+                name: content-safety-key
+              location:
+                header:
+                  name: Ocp-Apim-Subscription-Key
 ---
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
@@ -1376,6 +1464,40 @@ spec:
 apiVersion: agentgateway.dev/v1alpha1
 kind: AgentgatewayPolicy
 metadata:
+  name: frontend-otlp-retry-export
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: Gateway
+    name: dummy
+  frontend:
+    tracing:
+      url: http://otel.example.com:4317
+      retry:
+        attempts: 5
+        backoff: 200ms
+        codes: [429, 503]
+      export:
+        batch:
+          maxRecords: 1024
+          maxBytes: 8Mi
+          interval: 2s
+        queue:
+          maxRecords: 4096
+          maxBytes: 128Mi
+        concurrency: 4
+    accessLog:
+      otlp:
+        url: http://otel.example.com:4317
+        retry:
+          attempts: 2
+        export:
+          batch:
+            interval: 500ms
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
   name: backend-auth-jwt-sign-custom-location
 spec:
   targetRefs:
@@ -1533,3 +1655,107 @@ spec:
         gcp:
           type: IdToken
           audience: iap-client-id
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: prompt-guard-deprecated-provider-policies
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: dummy
+  backend:
+    ai:
+      promptGuard:
+        request:
+        - openAIModeration:
+            policies:
+              auth:
+                secretRef:
+                  name: openai-key
+        - bedrockGuardrails:
+            identifier: guardrail
+            version: DRAFT
+            region: us-west-2
+            policies:
+              auth:
+                aws: {}
+        response:
+        - googleModelArmor:
+            templateId: template
+            projectId: project
+            policies:
+              auth:
+                gcp: {}
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: backend-mtls-files
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: dummy
+  backend:
+    tls:
+      mtlsCertificateRef:
+        - kind: File
+          file:
+            cert: /etc/certs/tls.crt
+            key: /etc/certs/tls.key
+            root: /etc/certs/ca.crt
+      sni: api.example.com
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: prompt-guard-retry
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: dummy
+  backend:
+    ai:
+      promptGuard:
+        request:
+          - openAIModeration: {}
+            policies:
+              http:
+                requestTimeout: 5s
+              retry:
+                attempts: 2
+                backoff: 250ms
+                codes: [429, 503]
+        response:
+          - googleModelArmor:
+              templateId: template
+              projectId: project
+            policies:
+              retry:
+                attempts: 1
+                condition: 'json(response.body).error.retryable'
+---
+apiVersion: agentgateway.dev/v1alpha1
+kind: AgentgatewayPolicy
+metadata:
+  name: azure-content-safety-category-thresholds
+spec:
+  targetRefs:
+  - group: gateway.networking.k8s.io
+    kind: HTTPRoute
+    name: dummy
+  backend:
+    ai:
+      promptGuard:
+        request:
+        - azureContentSafety:
+            endpoint: my-resource.cognitiveservices.azure.com
+            analyzeText:
+              categoryThresholds:
+                hate: 4
+                selfHarm: 2
+                sexual: 4
+                violence: 6

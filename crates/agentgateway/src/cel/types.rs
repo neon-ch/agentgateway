@@ -585,12 +585,7 @@ impl<'a> Executor<'a> {
 	fn set_request_extensions(&mut self, ext: &'a Extensions) {
 		self.api_key = ExtensionOrDirect::Extension(ext);
 		self.jwt = ExtensionOrDirect::Extension(ext);
-		self.llm = match ext.get::<LLMContext>() {
-			Some(llm) => LLMView::Context(llm),
-			None => ext
-				.get::<RequestModel>()
-				.map_or(LLMView::None, LLMView::RequestModel),
-		};
+		self.llm = LLMView::new(ext.get::<LLMContext>(), ext.get::<RequestModel>());
 		self.mcp = ext.get::<MCPInfo>().map(MCPView::new);
 		self.basic_auth = ExtensionOrDirect::Extension(ext);
 		self.extauthz = ExtensionOrDirect::Extension(ext);
@@ -606,7 +601,7 @@ impl<'a> Executor<'a> {
 		self.request = Some(req.into());
 		self.api_key = ExtensionOrDirect::Direct(req.api_key.as_ref());
 		self.jwt = ExtensionOrDirect::Direct(req.jwt.as_ref());
-		self.llm = req.llm.as_ref().into();
+		self.llm = LLMView::new(req.llm.as_ref(), req.request_model.as_ref());
 		self.basic_auth = ExtensionOrDirect::Direct(req.basic_auth.as_ref());
 		self.extauthz = ExtensionOrDirect::Direct(req.extauthz.as_ref());
 		self.extproc = ExtensionOrDirect::Direct(req.extproc.as_ref());
@@ -883,6 +878,7 @@ pub fn snapshot_request(req: &mut crate::http::Request, clear: bool) -> RequestS
 		mcp_guardrails: ext::<McpGuardrailsDynamicMetadata>(req, clear),
 		metadata: ext::<TransformationMetadata>(req, clear),
 		llm: ext::<LLMContext>(req, clear),
+		request_model: ext::<RequestModel>(req, clear),
 		agent: ext::<AgentContext>(req, clear),
 		start_time: ext::<RequestTime>(req, clear),
 	}
@@ -941,6 +937,8 @@ pub struct RequestSnapshot {
 	pub metadata: Option<TransformationMetadata>,
 
 	pub llm: Option<LLMContext>,
+	/// Backs `llm.requestModel` and `llm.originalModel` when `llm` is unset.
+	pub request_model: Option<RequestModel>,
 
 	pub agent: Option<AgentContext>,
 }
@@ -1550,6 +1548,16 @@ pub enum LLMView<'a> {
 	RequestModel(&'a RequestModel),
 }
 
+impl<'a> LLMView<'a> {
+	fn new(llm: Option<&'a LLMContext>, request_model: Option<&'a RequestModel>) -> Self {
+		match (llm, request_model) {
+			(Some(llm), _) => Self::Context(llm),
+			(None, Some(model)) => Self::RequestModel(model),
+			(None, None) => Self::None,
+		}
+	}
+}
+
 impl<'a> From<Option<&'a LLMContext>> for LLMView<'a> {
 	fn from(value: Option<&'a LLMContext>) -> Self {
 		value.map_or(Self::None, Self::Context)
@@ -1599,6 +1607,14 @@ pub struct LLMContext {
 	#[dynamic(rename = "responseModel")]
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub response_model: Option<Strng>,
+	/// The provider's identifier for the response.
+	#[dynamic(rename = "responseId")]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub response_id: Option<Strng>,
+	/// The provider's reasons for ending generation, one per returned choice.
+	#[dynamic(rename = "finishReasons")]
+	#[serde(skip_serializing_if = "Option::is_none")]
+	pub finish_reasons: Option<Vec<Strng>>,
 	/// The provider of the LLM.
 	pub provider: Strng,
 	/// The total number of tokens in the input/prompt, including tokens read from or written to
@@ -1721,8 +1737,8 @@ pub struct LLMContext {
 	/// Unset when the model is not in the catalog.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	pub model: Option<Arc<llm::catalog::ModelInfo>>,
-	#[serde(skip)]
-	#[dynamic(skip)]
+	#[dynamic(rename = "costStatus", with_value = "cost_status_to_value")]
+	#[serde(skip_serializing_if = "Option::is_none")]
 	pub cost_status: Option<llm::catalog::CostLookupStatus>,
 }
 
@@ -1758,6 +1774,8 @@ impl LLMContext {
 				.as_deref()
 				.and_then(|tier| llm::catalog::PricingTier::detect(&value.request.provider, tier)),
 			response_model: resp.provider_model,
+			response_id: resp.response_id.filter(|id| !id.is_empty()),
+			finish_reasons: resp.finish_reasons,
 			// Not always set
 			completion: resp.completion,
 			tool_calls: resp.output_messages.map(|msgs| {
@@ -1837,6 +1855,7 @@ impl From<llm::LLMRequest> for LLMContext {
 			params,
 			prompt,
 			provider_state: _,
+			gemini_json_stream: _,
 		} = info;
 		LLMContext {
 			streaming,
@@ -1854,6 +1873,8 @@ impl From<llm::LLMRequest> for LLMContext {
 			time_per_output_token: None,
 			count_tokens: None,
 			response_model: None,
+			response_id: None,
+			finish_reasons: None,
 			output_tokens: None,
 			output_image_tokens: None,
 			output_text_tokens: None,
@@ -1921,6 +1942,12 @@ impl DynamicType for SecretStringValue<'_> {
 pub fn secret_string_to_value(secret: &SecretString) -> Value<'_> {
 	Value::Dynamic(DynamicValue::new_owned(SecretStringValue(secret)))
 }
+fn cost_status_to_value(c: &Option<llm::catalog::CostLookupStatus>) -> Value<'_> {
+	c.map_or(Value::Null, |status| {
+		Value::String(llm::catalog::status_name(status).into())
+	})
+}
+
 fn service_tier_to_value(c: &Option<llm::catalog::PricingTier>) -> Value<'_> {
 	match c {
 		None => Value::Null,
@@ -1930,6 +1957,7 @@ fn service_tier_to_value(c: &Option<llm::catalog::PricingTier>) -> Value<'_> {
 		Some(llm::catalog::PricingTier::Reserved) => Value::String("reserved".into()),
 		Some(llm::catalog::PricingTier::Ultrafast) => Value::String("ultrafast".into()),
 		Some(llm::catalog::PricingTier::Fast) => Value::String("fast".into()),
+		Some(llm::catalog::PricingTier::Unknown(value)) => Value::String(value.as_str().into()),
 	}
 }
 
@@ -2587,6 +2615,8 @@ pub fn full_example_executor() -> ExecutorSerde {
 			request_model: "gpt-4".into(),
 			original_model: "gpt-4".into(),
 			response_model: Some("gpt-4-turbo".into()),
+			response_id: Some("chatcmpl-123".into()),
+			finish_reasons: Some(vec!["stop".into()]),
 			provider: "fake-ai".into(),
 			input_tokens: Some(100),
 			provider_input_tokens: Some(100),
