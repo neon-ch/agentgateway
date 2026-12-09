@@ -1,5 +1,7 @@
+import { Button, Checkbox, Input } from 'antd';
 import { Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
 
+import { useRowKeys } from '@/components/EditorContracts';
 import { Tooltip } from '@/components/Primitives';
 import { CollapsiblePolicySection } from '@/policies/PolicyLayout';
 import type { LlmModel } from '@/types';
@@ -13,12 +15,14 @@ export function ModelMatchesEditor(props: {
 	onChange: (matches: ModelMatches) => void;
 }) {
 	const matches = props.matches;
+	const rows = useRowKeys(matches.length);
 
 	function updateMatch(index: number, match: ModelMatch) {
 		props.onChange(matches.map((item, itemIndex) => (itemIndex === index ? match : item)));
 	}
 
 	function removeMatch(index: number) {
+		rows.remove(index);
 		props.onChange(matches.filter((_, itemIndex) => itemIndex !== index));
 	}
 
@@ -33,8 +37,7 @@ export function ModelMatchesEditor(props: {
 				<div className="policy-editor-stack compact">
 					{matches.map((match, index) => (
 						<MatchCard
-							// biome-ignore lint/suspicious/noArrayIndexKey: Existing lint violation; remove this suppression when the underlying issue is fixed.
-							key={index}
+							key={rows.keys[index]}
 							index={index}
 							match={match}
 							onChange={next => updateMatch(index, next)}
@@ -46,16 +49,14 @@ export function ModelMatchesEditor(props: {
 				<div className="empty-inline">No additional match conditions.</div>
 			)}
 			<div className="button-row">
-				<button
-					className="button"
-					type="button"
+				<Button
+					icon={<Plus size={16} />}
 					onClick={() =>
 						props.onChange([...matches, { headers: [{ name: '', value: { exact: '' } }] }])
 					}
 				>
-					<Plus size={16} />
 					Add match
-				</button>
+				</Button>
 			</div>
 		</CollapsiblePolicySection>
 	);
@@ -78,6 +79,7 @@ function MatchCard(props: {
 	onRemove: () => void;
 }) {
 	const headers = props.match.headers ?? [];
+	const rows = useRowKeys(headers.length);
 
 	function updateHeader(index: number, header: HeaderMatch) {
 		props.onChange({
@@ -87,6 +89,7 @@ function MatchCard(props: {
 	}
 
 	function removeHeader(index: number) {
+		rows.remove(index);
 		props.onChange({
 			...props.match,
 			headers: headers.filter((_, itemIndex) => itemIndex !== index)
@@ -98,14 +101,12 @@ function MatchCard(props: {
 			<div className="match-card-header">
 				<span />
 				<Tooltip content="Remove match">
-					<button
-						className="icon-button danger"
-						type="button"
+					<Button
+						danger
 						aria-label={`Remove match ${props.index + 1}`}
+						icon={<Trash2 size={15} />}
 						onClick={props.onRemove}
-					>
-						<Trash2 size={15} />
-					</button>
+					/>
 				</Tooltip>
 			</div>
 			<div className="match-card-body">
@@ -113,8 +114,7 @@ function MatchCard(props: {
 					<div className="match-header-list">
 						{headers.map((header, index) => (
 							<HeaderMatchRow
-								// biome-ignore lint/suspicious/noArrayIndexKey: Existing lint violation; remove this suppression when the underlying issue is fixed.
-								key={index}
+								key={rows.keys[index]}
 								header={header}
 								onChange={next => updateHeader(index, next)}
 								onRemove={() => removeHeader(index)}
@@ -124,9 +124,9 @@ function MatchCard(props: {
 				) : (
 					<div className="empty-inline">No header conditions.</div>
 				)}
-				<button
-					className="button small"
-					type="button"
+				<Button
+					size="small"
+					icon={<Plus size={16} />}
 					onClick={() =>
 						props.onChange({
 							...props.match,
@@ -134,9 +134,8 @@ function MatchCard(props: {
 						})
 					}
 				>
-					<Plus size={16} />
 					Add header
-				</button>
+				</Button>
 			</div>
 		</section>
 	);
@@ -170,35 +169,28 @@ function HeaderMatchRow(props: {
 
 	return (
 		<div className="header-match-row">
-			<input
+			<Input
 				aria-label="Header name"
 				value={props.header.name}
 				onChange={event => props.onChange({ ...props.header, name: event.target.value })}
 				placeholder="Header name"
 			/>
-			<input
+			<Input
 				aria-label="Header value"
 				value={text}
 				onChange={event => setText(event.target.value)}
 				placeholder={mode === 'regex' ? 'Regex value' : 'Exact value'}
 			/>
-			<label className={mode === 'regex' ? 'regex-toggle selected' : 'regex-toggle'}>
-				<input
-					type="checkbox"
-					checked={mode === 'regex'}
-					onChange={event => setMode(event.target.checked)}
-				/>
+			<Checkbox checked={mode === 'regex'} onChange={event => setMode(event.target.checked)}>
 				Regex
-			</label>
+			</Checkbox>
 			<Tooltip content="Remove header condition">
-				<button
-					className="icon-button danger"
-					type="button"
+				<Button
+					danger
 					aria-label="Remove header condition"
+					icon={<Trash2 size={15} />}
 					onClick={props.onRemove}
-				>
-					<Trash2 size={15} />
-				</button>
+				/>
 			</Tooltip>
 		</div>
 	);

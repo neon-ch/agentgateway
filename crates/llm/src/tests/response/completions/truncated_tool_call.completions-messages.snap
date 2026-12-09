@@ -28,14 +28,7 @@ info:
     "id": "[id]",
     "type": "message",
     "role": "assistant",
-    "content": [
-      {
-        "type": "tool_use",
-        "id": "call_1",
-        "name": "get_weather",
-        "input": "{\"location\": \"Par"
-      }
-    ],
+    "content": [],
     "model": "gpt-x",
     "stop_reason": "max_tokens",
     "stop_sequence": null,
@@ -49,6 +42,10 @@ info:
     "output_tokens": 15,
     "total_tokens": 35,
     "provider_model": "gpt-x",
+    "response_id": "chatcmpl-truncated-tool-call",
+    "finish_reasons": [
+      "length"
+    ],
     "output_messages": [
       {
         "role": "assistant",

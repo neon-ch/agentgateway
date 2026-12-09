@@ -120,6 +120,8 @@ fn build_test_request() -> crate::http::Request {
 		request_model: "gpt-4".into(),
 		original_model: "gpt-4".into(),
 		response_model: Some("gpt-4-turbo".into()),
+		response_id: Some("chatcmpl-123".into()),
+		finish_reasons: Some(vec!["stop".into()]),
 		provider: "openai".into(),
 		input_tokens: Some(100),
 		provider_input_tokens: Some(100),
@@ -166,12 +168,8 @@ fn llm_context_with_usage(
 		input_format: llm::InputFormat::Completions,
 		cache_convention,
 		request_model: "model".into(),
-		original_model: None,
 		provider: "provider".into(),
-		streaming: false,
-		params: llm::LLMRequestParams::default(),
-		prompt: None,
-		provider_state: None,
+		..Default::default()
 	};
 	LLMContext::from_llm_info(llm::LLMInfo::new(request, response), None)
 }
@@ -384,6 +382,22 @@ fn llm_cost_is_exposed_to_cel_as_floats() {
 	);
 	assert!(executor.eval_bool(&Expression::new_strict("llm.costRates.input == 3.0").unwrap()));
 	assert!(executor.eval_bool(&Expression::new_strict("llm.costRates.perPage == 0.005").unwrap()));
+}
+
+#[test]
+fn llm_cost_status_is_exposed_to_cel() {
+	let mut req = build_test_request();
+	assert!(
+		Executor::new_request(&req).eval_bool(&Expression::new_strict("!has(llm.costStatus)").unwrap())
+	);
+	req
+		.extensions_mut()
+		.get_mut::<LLMContext>()
+		.unwrap()
+		.cost_status = Some(llm::catalog::CostLookupStatus::NoCatalog);
+	let executor = Executor::new_request(&req);
+
+	assert!(executor.eval_bool(&Expression::new_strict("llm.costStatus == \"noCatalog\"").unwrap()));
 }
 
 #[test]

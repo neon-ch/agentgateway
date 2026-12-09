@@ -1,11 +1,12 @@
 use ::http::header::CONTENT_TYPE;
 use ::http::{HeaderMap, HeaderValue, header};
 pub use agent_llm::webhook::{Message, ResponseChoice};
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::cel::RequestSnapshot;
 use crate::http::{HeaderOrPseudoValue, RequestOrResponse};
-use crate::llm::policy::{Webhook, with_default_timeout};
+use crate::llm::policy::{Webhook, prepare_guardrail_request};
 use crate::proxy::httpproxy::PolicyClient;
 use crate::telemetry::metrics::{OutboundCallKind, OutboundCallSubtype};
 use crate::*;
@@ -17,6 +18,7 @@ const RESPONSE_PATH: &str = "response";
 pub(super) struct EvaluationContext<'a> {
 	request: Option<&'a RequestSnapshot>,
 	llm_request: Option<&'a serde_json::Value>,
+	llm: Option<&'a cel::LLMContext>,
 }
 
 impl<'a> EvaluationContext<'a> {
@@ -27,14 +29,30 @@ impl<'a> EvaluationContext<'a> {
 		Self {
 			request,
 			llm_request,
+			llm: None,
+		}
+	}
+
+	pub(super) fn response(
+		request: Option<&'a RequestSnapshot>,
+		llm: Option<&'a cel::LLMContext>,
+	) -> Self {
+		Self {
+			request,
+			llm_request: None,
+			llm,
 		}
 	}
 
 	fn executor(self) -> cel::Executor<'a> {
-		match self.llm_request {
+		let mut executor = match self.llm_request {
 			Some(llm_request) => cel::Executor::new_llm(self.request, llm_request),
 			None => cel::Executor::new_request_snapshot(self.request),
+		};
+		if let Some(llm) = self.llm {
+			executor.llm = cel::LLMView::Context(llm);
 		}
+		executor
 	}
 }
 
@@ -153,7 +171,7 @@ fn build_request_for_request(
 	context: EvaluationContext<'_>,
 	http_headers: &HeaderMap,
 	messages: Vec<Message>,
-) -> anyhow::Result<crate::http::Request> {
+) -> anyhow::Result<::http::Request<Bytes>> {
 	let body = GuardrailsPromptRequest {
 		body: PromptMessages { messages },
 	};
@@ -165,7 +183,7 @@ fn build_request_for_response(
 	context: EvaluationContext<'_>,
 	http_headers: &HeaderMap,
 	choices: Vec<ResponseChoice>,
-) -> anyhow::Result<crate::http::Request> {
+) -> anyhow::Result<::http::Request<Bytes>> {
 	let body = GuardrailsResponseRequest {
 		body: ResponseChoices { choices },
 	};
@@ -178,7 +196,7 @@ fn build_request<T: serde::Serialize>(
 	webhook: &Webhook,
 	context: EvaluationContext<'_>,
 	http_headers: &HeaderMap,
-) -> anyhow::Result<crate::http::Request> {
+) -> anyhow::Result<::http::Request<Bytes>> {
 	let body_bytes = serde_json::to_vec(body)?;
 	let mut rb = ::http::Request::builder()
 		.uri(format!("/{path}"))
@@ -193,9 +211,9 @@ fn build_request<T: serde::Serialize>(
 	}
 	let mut req = rb
 		.header(CONTENT_TYPE, HeaderValue::from_static("application/json"))
-		.body(crate::http::Body::from(body_bytes))?;
+		.body(crate::http::Body::empty())?;
 	apply_header_expressions(&mut req, webhook, context);
-	Ok(req)
+	Ok(req.map(|_| Bytes::from(body_bytes)))
 }
 
 /// Apply the configured CEL header expressions to the outgoing webhook request.
@@ -247,22 +265,12 @@ pub(super) async fn send_request(
 	http_headers: &HeaderMap,
 	messages: Vec<Message>,
 ) -> anyhow::Result<GuardrailsPromptResponse> {
-	let whr = with_default_timeout(build_request_for_request(
-		webhook,
-		context,
-		http_headers,
-		messages,
-	)?);
-	let res = Box::pin(
-		client
-			.with_outbound(OutboundCallKind::Policy, OutboundCallSubtype::Guardrail)
-			.call_reference_with_policies(
-				whr,
-				&webhook.target.target,
-				webhook.target.policies.as_slice(),
-			),
-	)
-	.await?;
+	let whr = prepare_guardrail_request(
+		client,
+		build_request_for_request(webhook, context, http_headers, messages)?,
+	);
+	let client = client.with_outbound(OutboundCallKind::Policy, OutboundCallSubtype::Guardrail);
+	let res = webhook.target.call(&client, whr).await?;
 	let parsed = json::from_response_body(res).await?;
 	Ok(parsed)
 }
@@ -274,20 +282,12 @@ pub(super) async fn send_response(
 	http_headers: &HeaderMap,
 	choices: Vec<ResponseChoice>,
 ) -> anyhow::Result<GuardrailsResponseResponse> {
-	let whr = with_default_timeout(build_request_for_response(
-		webhook,
-		context,
-		http_headers,
-		choices,
-	)?);
-	let res = client
-		.with_outbound(OutboundCallKind::Policy, OutboundCallSubtype::Guardrail)
-		.call_reference_with_policies(
-			whr,
-			&webhook.target.target,
-			webhook.target.policies.as_slice(),
-		)
-		.await?;
+	let whr = prepare_guardrail_request(
+		client,
+		build_request_for_response(webhook, context, http_headers, choices)?,
+	);
+	let client = client.with_outbound(OutboundCallKind::Policy, OutboundCallSubtype::Guardrail);
+	let res = webhook.target.call(&client, whr).await?;
 	let parsed = json::from_response_body(res).await?;
 	Ok(parsed)
 }
@@ -309,7 +309,8 @@ mod tests {
 			target: SimpleBackendReferenceWithPolicies {
 				target: Arc::new(SimpleBackendReference::Invalid),
 				policies: vec![],
-			},
+			}
+			.into(),
 			headers,
 			forward_header_matches: vec![],
 			failure_mode: FailureMode::FailClosed,
@@ -334,6 +335,45 @@ mod tests {
 			req.extensions_mut().insert(claims);
 		}
 		cel::snapshot_request(&mut req, false)
+	}
+
+	#[test]
+	fn response_webhook_headers_prefer_processed_model() {
+		let mut req = ::http::Request::builder()
+			.uri("http://example.com/v1/chat/completions")
+			.body(crate::http::Body::empty())
+			.unwrap();
+		req.extensions_mut().insert(cel::RequestModel {
+			request_model: "general".into(),
+			original_model: "general".into(),
+		});
+		let snap = cel::snapshot_request(&mut req, false);
+		let llm = cel::LLMContext::from(agent_llm::LLMRequest {
+			request_model: "specialized".into(),
+			original_model: Some("general".into()),
+			..Default::default()
+		});
+		let wh = webhook(vec![
+			(
+				HeaderOrPseudo::Header(::http::HeaderName::from_static("x-model")),
+				expr("llm.requestModel"),
+			),
+			(
+				HeaderOrPseudo::Header(::http::HeaderName::from_static("x-original-model")),
+				expr("llm.originalModel"),
+			),
+		]);
+		for (context, model) in [(Some(&llm), "specialized"), (None, "general")] {
+			let resp = build_request_for_response(
+				&wh,
+				EvaluationContext::response(Some(&snap), context),
+				&HeaderMap::new(),
+				vec![],
+			)
+			.unwrap();
+			assert_eq!(resp.headers().get("x-model").unwrap(), model);
+			assert_eq!(resp.headers().get("x-original-model").unwrap(), "general");
+		}
 	}
 
 	fn claims() -> Claims {
@@ -520,7 +560,7 @@ mod tests {
 		}))
 		.unwrap();
 		assert!(matches!(
-			explicit.target.policies.as_slice(),
+			explicit.target.policies.policies(),
 			[BackendTrafficPolicy::BackendTLS(_)]
 		));
 
@@ -534,7 +574,7 @@ mod tests {
 				if host.as_str() == "guard.example.com"
 		));
 		assert!(matches!(
-			scheme.target.policies.as_slice(),
+			scheme.target.policies.policies(),
 			[BackendTrafficPolicy::BackendTLS(_)]
 		));
 	}
@@ -598,7 +638,8 @@ mod tests {
 		wh.target = SimpleBackendReferenceWithPolicies {
 			target: target.clone(),
 			policies: vec![BackendTrafficPolicy::BackendTLS(tls)],
-		};
+		}
+		.into();
 		let verdict = send_request(
 			&client,
 			&wh,
@@ -617,7 +658,8 @@ mod tests {
 		wh.target = SimpleBackendReferenceWithPolicies {
 			target,
 			policies: vec![],
-		};
+		}
+		.into();
 		let plaintext = send_request(
 			&client,
 			&wh,

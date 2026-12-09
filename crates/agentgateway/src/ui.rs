@@ -27,6 +27,8 @@ use crate::config_store::{
 use crate::llm::catalog::ModelCatalog;
 use crate::{Config, ConfigSource, ConfigStoreMode, yaml};
 
+mod runtime_endpoints;
+
 const BASE_COSTS_FILE: &str = "base-costs.json";
 const CONFIG_SCHEMA_HEADER: &str =
 	"# yaml-language-server: $schema=https://agentgateway.dev/schema/config\n";
@@ -218,7 +220,25 @@ struct RuntimeInfo {
 	user: Option<RuntimeUser>,
 	build: RuntimeBuildInfo,
 	ui: RuntimeUiInfo,
+	/// Absent when there is no local config or it cannot be read.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	config: Option<RuntimeConfigInfo>,
 	config_reload: RuntimeConfigReloadInfo,
+}
+
+/// Which sections the effective config sets.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RuntimeConfigInfo {
+	llm: bool,
+	mcp: bool,
+	/// Whether the config has a `ui` section.
+	ui: bool,
+	traffic: bool,
+	binds: bool,
+	/// Whether `config.database` is set.
+	database: bool,
+	endpoints: runtime_endpoints::RuntimeEndpoints,
 }
 
 /// Standalone config reload outcome, mirroring the `config_synchronized` metric.
@@ -263,6 +283,13 @@ enum GatewayRuntimeMode {
 	Xds,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ConfigResourceSource {
+	File,
+	Database,
+}
+
 /// A configuration resource.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -271,10 +298,14 @@ struct UiConfigResource {
 	kind: ConfigResourceKind,
 	/// The resource id, unique within its kind.
 	id: String,
+	/// The stable UUID for a stored resource. Preserved across updates and renames.
+	#[serde(skip_serializing_if = "Option::is_none")]
+	uid: Option<String>,
 	/// The resource, in the configuration file format of its kind. The value is an object for
 	/// non-policy kinds. For policy kinds, it has the policy's configuration shape, which can be an
 	/// array or null for some IDs.
 	value: Value,
+	source: ConfigResourceSource,
 	/// The stored revision, incremented on each change. Present only for stored resources.
 	#[serde(skip_serializing_if = "Option::is_none")]
 	revision: Option<i64>,
@@ -304,7 +335,9 @@ impl From<ConfigResource> for UiConfigResource {
 		Self {
 			kind: resource.kind,
 			id: resource.id,
+			uid: resource.uid,
 			value: resource.value,
+			source: ConfigResourceSource::Database,
 			revision: Some(resource.revision),
 			created_at: Some(resource.created_at),
 			updated_at: Some(resource.updated_at),
@@ -318,7 +351,9 @@ impl From<PreparedResource> for UiConfigResource {
 		Self {
 			kind: resource.kind,
 			id: resource.id,
+			uid: None,
 			value: resource.value,
+			source: ConfigResourceSource::File,
 			revision: None,
 			created_at: None,
 			updated_at: None,
@@ -387,6 +422,24 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 			can_logout: session.is_some_and(|session| session.can_logout),
 		}
 	});
+	let config = effective_config(&app).await.ok().map(|config| {
+		let set = |key: &str| config.get(key).is_some_and(|value| !value.is_null());
+		let binds = config
+			.get("binds")
+			.and_then(Value::as_array)
+			.is_some_and(|binds| !binds.is_empty());
+		RuntimeConfigInfo {
+			llm: set("llm"),
+			mcp: set("mcp"),
+			ui: config.get("ui").is_some(),
+			traffic: binds || set("gateways") || set("routes") || set("tcpRoutes"),
+			binds,
+			database: config
+				.pointer("/config/database")
+				.is_some_and(|value| !value.is_null()),
+			endpoints: runtime_endpoints::endpoints(&config),
+		}
+	});
 	let build = BuildInfo::new();
 	(
 		[("cache-control", "no-store")],
@@ -407,6 +460,7 @@ async fn get_runtime(State(app): State<App>, req: axum::extract::Request) -> imp
 				},
 				config_store_mode: app.state.storage.mode,
 			},
+			config,
 			config_reload: {
 				let last_error = app.state.config_reload_status.last_error();
 				RuntimeConfigReloadInfo {
@@ -524,6 +578,10 @@ async fn get_config(State(app): State<App>) -> Result<Json<Value>, ErrorResponse
 }
 
 async fn get_effective_config(State(app): State<App>) -> Result<Json<Value>, ErrorResponse> {
+	effective_config(&app).await.map(Json)
+}
+
+async fn effective_config(app: &App) -> Result<Value, ErrorResponse> {
 	let base = app.cfg()?.read_to_string().await?;
 	let config = if app.state.storage.mode == ConfigStoreMode::Hybrid {
 		let resources = app
@@ -535,8 +593,7 @@ async fn get_effective_config(State(app): State<App>) -> Result<Json<Value>, Err
 	} else {
 		base
 	};
-	let value = yaml::from_str(&config).map_err(ErrorResponse::Anyhow)?;
-	Ok(Json(value))
+	yaml::from_str(&config).map_err(ErrorResponse::Anyhow)
 }
 
 async fn write_config(
@@ -644,7 +701,7 @@ async fn write_validated_config(
 async fn list_config_resources(
 	State(app): State<App>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
-	list_stored_config_resources(&app, None).await.map(Json)
+	list_resources(&app, None).await.map(Json)
 }
 
 async fn list_config_resources_by_kind(
@@ -652,34 +709,34 @@ async fn list_config_resources_by_kind(
 	Path(kind): Path<String>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
 	let kind = parse_api_kind(&kind)?;
-	list_stored_config_resources(&app, Some(kind))
-		.await
-		.map(Json)
+	list_resources(&app, Some(kind)).await.map(Json)
 }
 
-async fn list_stored_config_resources(
+async fn list_resources(
 	app: &App,
 	kind: Option<ConfigResourceKind>,
 ) -> Result<UiConfigResourcesResponse, ErrorResponse> {
-	if app.state.storage.mode != ConfigStoreMode::Hybrid {
-		let resources = if app.state.xds.local_config.is_some() {
-			let config = read_file_config(app).await?;
+	let mut resources = Vec::new();
+	if app.state.xds.local_config.is_some() {
+		let config = read_file_config(app).await?;
+		resources.extend(
 			crate::config_store::file_config_resources(&config, kind)
-		} else {
-			Vec::new()
-		};
-		return Ok(UiConfigResourcesResponse {
-			resources: resources.into_iter().map(UiConfigResource::from).collect(),
-		});
+				.into_iter()
+				.map(UiConfigResource::from),
+		);
 	}
-	let resources = app
-		.config_resource_store()?
-		.list(kind)
-		.await
-		.map_err(resource_api_error)?;
-	Ok(UiConfigResourcesResponse {
-		resources: resources.into_iter().map(UiConfigResource::from).collect(),
-	})
+	if app.state.storage.mode == ConfigStoreMode::Hybrid {
+		resources.extend(
+			app
+				.config_resource_store()?
+				.list(kind)
+				.await
+				.map_err(resource_api_error)?
+				.into_iter()
+				.map(UiConfigResource::from),
+		);
+	}
+	Ok(UiConfigResourcesResponse { resources })
 }
 
 async fn read_file_config(app: &App) -> Result<Value, ErrorResponse> {
@@ -691,13 +748,22 @@ async fn upsert_config_resources_by_kind(
 	State(app): State<App>,
 	Extension(auth): Extension<AuthorizationContext>,
 	Path(kind): Path<String>,
-	Json(request): Json<ConfigResourceUpsertRequest>,
+	Json(mut request): Json<ConfigResourceUpsertRequest>,
 ) -> Result<Json<UiConfigResourcesResponse>, ErrorResponse> {
 	app.ensure_writable()?;
 	let kind = parse_api_kind(&kind)?;
-	upsert_config_resources(&app, &auth, kind, request, None)
-		.await
-		.map(Json)
+	let generated = if kind == ConfigResourceKind::LlmApiKey {
+		crate::config_store::generate_api_keys(&mut request).map_err(resource_api_error)?
+	} else {
+		Vec::new()
+	};
+	let mut response = upsert_config_resources(&app, &auth, kind, request, None).await?;
+	for (resource, key) in response.resources.iter_mut().zip(generated) {
+		if let Some(key) = key {
+			resource.value["key"] = key.into();
+		}
+	}
+	Ok(Json(response))
 }
 
 async fn upsert_config_resources(
@@ -801,9 +867,18 @@ async fn update_config_resource(
 		auth.authorize_write(&mut prepared, &id, old.map(|old| &old.value))?;
 
 		if old.is_none() && !is_policy {
-			return Err(resource_api_error(ConfigResourceError::Conflict(format!(
-				"file-owned config resource cannot be updated in hybrid mode: {kind}/{id}"
-			))));
+			let file_config = read_file_config(&app).await?;
+			return Err(resource_api_error(
+				if crate::config_store::file_config_resource(&file_config, kind, &id).is_some() {
+					ConfigResourceError::Conflict(format!(
+						"file-owned config resource cannot be updated in hybrid mode: {kind}/{id}"
+					))
+				} else {
+					ConfigResourceError::NotFound(format!(
+						"config resource not found: {kind}/{id}; create it with PUT /api/config/resources/{kind}"
+					))
+				},
+			));
 		}
 		let renamed = prepared.id != id;
 		let candidate = if renamed {
@@ -909,20 +984,24 @@ fn remove_file_owned_settings(
 	file_config: &Value,
 	value: &mut Value,
 ) -> Result<(), ErrorResponse> {
-	let (section, fields) = kind.settings_fields().expect("settings resource");
 	let value = value.as_object_mut().ok_or_else(|| {
 		resource_api_error(ConfigResourceError::InvalidRequest(format!(
-			"{kind}/default must be an object"
+			"{kind} resources must be objects"
 		)))
 	})?;
-	let file_settings = file_config.get(section).and_then(Value::as_object);
+	let id = match value.get("endpoint").and_then(Value::as_str) {
+		Some(endpoint) if kind == ConfigResourceKind::McpSettings => endpoint.to_string(),
+		_ => "default".to_string(),
+	};
+	let (_, fields) = crate::config_store::settings_scope(kind, &id);
+	let file_settings = crate::config_store::file_settings(file_config, kind, &id);
 	for &field in fields {
 		let Some(file_value) = file_settings.and_then(|settings| settings.get(field)) else {
 			continue;
 		};
 		if value.get(field).is_some_and(|value| value != file_value) {
 			return Err(resource_api_error(ConfigResourceError::Conflict(format!(
-				"file-owned {kind}/default field cannot be updated in hybrid mode: {field}"
+				"file-owned {kind}/{id} field cannot be updated in hybrid mode: {field}"
 			))));
 		}
 		value.remove(field);
@@ -993,8 +1072,10 @@ async fn validate_materialized_config(
 
 async fn validate_config_in_task(app: &App, config: String) -> anyhow::Result<()> {
 	let state = app.state.clone();
-	let resources =
-		crate::resource_manager::ResourceFetcher::cached_or_direct(app.resource_manager.clone());
+	let resources = crate::resource_manager::ResourceFetcher::cached_or_direct(
+		app.resource_manager.clone(),
+		state.file_access.clone(),
+	);
 	let gateway = state.gateway();
 
 	// Boxing these futures keeps their state on the heap, but each nested `poll` still adds its
@@ -1443,8 +1524,8 @@ mod tests {
 			app.resource_manager.clone(),
 			&EMPTY_ASSETS_DIR,
 		);
+		let mut uid = None;
 		for (method, uri, body) in [
-			("GET", "/api/config/resources", ""),
 			(
 				"PUT",
 				"/api/config/resources/modelCatalog",
@@ -1455,6 +1536,8 @@ mod tests {
 				"/api/config/resources/modelCatalog/default",
 				r#"{"value":{"custom":{}}}"#,
 			),
+			("GET", "/api/config/resources", ""),
+			("GET", "/api/config/resources/modelCatalog", ""),
 			("DELETE", "/api/config/resources/modelCatalog/default", ""),
 		] {
 			let response = router
@@ -1477,6 +1560,11 @@ mod tests {
 			assert_eq!(status, StatusCode::OK, "{method} {uri}: {body:?}");
 			let value: Value = serde_json::from_slice(&body).unwrap();
 			assert!(value.get("generation").is_none(), "{method} {uri}: {value}");
+			if method != "DELETE" {
+				let returned_uid =
+					uuid::Uuid::parse_str(value["resources"][0]["uid"].as_str().unwrap()).unwrap();
+				assert_eq!(returned_uid, *uid.get_or_insert(returned_uid));
+			}
 		}
 	}
 
@@ -1750,8 +1838,8 @@ mod tests {
 		let app = test_app(false);
 		assert!(app.state.logging.database.is_none());
 		for (expression, jwt, expected_subject, can_logout) in [
-			(None, true, Some("jwt-user"), false),
-			(None, true, Some("jwt-user"), true),
+			(None, true, Some("user@example.com"), false),
+			(None, true, Some("user@example.com"), true),
 			(None, false, Some("basic-user"), false),
 			(
 				Some("request.headers['x-display-user']"),

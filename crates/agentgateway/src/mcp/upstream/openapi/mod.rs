@@ -271,9 +271,7 @@ pub(crate) fn parse_openapi_schema(
 							let name = op
 								.operation_id
 								.clone()
-								.ok_or(ParseError::InformationRequired(format!(
-									"operation_id is required for {path}"
-								)))?;
+								.unwrap_or_else(|| derive_tool_name(method, path));
 
 							// Build the schema
 							let mut final_schema = JsonSchema::default();
@@ -427,6 +425,28 @@ pub(crate) fn parse_openapi_schema(
 	}
 }
 
+/// Tool name for an operation without an `operationId`: the method followed by
+/// each path segment with its first letter uppercased, e.g.
+/// `GET /v1/products/{productId}` becomes `getV1ProductsProductId`.
+fn derive_tool_name(method: &str, path: &str) -> String {
+	let mut name = method.to_ascii_lowercase();
+	for seg in path.split('/') {
+		let mut chars = seg.chars().filter(|c| !matches!(c, '{' | '}'));
+		if let Some(first) = chars.next() {
+			name.extend(first.to_uppercase());
+			name.extend(chars);
+		}
+	}
+	name
+		.chars()
+		.map(|c| match c {
+			'a'..='z' | 'A'..='Z' | '0'..='9' | '_' | '-' => c,
+			_ => '_',
+		})
+		.take(128)
+		.collect()
+}
+
 // Used to index the parameter types for the schema
 lazy_static::lazy_static! {
 	pub static ref BODY_NAME: String = "body".to_string();
@@ -574,8 +594,10 @@ fn encode_query_value(value: &str) -> Cow<'_, str> {
 pub struct Handler {
 	pub prefix: String,
 	pub http_client: super::McpHttpClient,
-	pub tools: Vec<(Tool, UpstreamOpenAPICall)>,
+	pub tools: OpenAPITools,
 }
+
+pub(crate) type OpenAPITools = Arc<[(Tool, UpstreamOpenAPICall)]>;
 
 /// Media types whose body may be JSON or human-readable text and should be parsed as such.
 fn is_text_like(m: &headers::Mime) -> bool {
@@ -595,16 +617,17 @@ fn looks_like_text(b: &[u8]) -> bool {
 }
 
 impl Handler {
-	pub fn new(
-		http_client: super::McpHttpClient,
-		tools: Vec<(Tool, UpstreamOpenAPICall)>,
-		prefix: String,
-	) -> Self {
+	pub fn new(http_client: super::McpHttpClient, tools: OpenAPITools, prefix: String) -> Self {
 		Self {
 			prefix,
 			http_client,
 			tools,
 		}
+	}
+
+	/// Shares `prev`'s pinned endpoint.
+	pub fn adopt(&mut self, prev: &Handler) {
+		self.http_client.adopt(&prev.http_client);
 	}
 
 	pub fn get_session_state(&self) -> sessionpersistence::MCPSession {
@@ -804,7 +827,7 @@ impl Handler {
 		} else {
 			let format_pair = |param_name: &str, key: &str, v: &Value| -> Option<String> {
 				match v {
-					Value::Null => Some(key.to_string()),
+					Value::Null => None,
 					Value::Bool(b) => Some(format!("{key}={b}")),
 					Value::Number(n) => Some(format!("{key}={n}")),
 					Value::String(s) => Some(format!("{key}={}", encode_query_value(s))),
@@ -929,10 +952,6 @@ impl Handler {
 		// Read response body
 		let status = response.status();
 
-		// per https://modelcontextprotocol.io/specification/2025-11-25/server/tools
-		// Clients MAY provide protocol errors to language models which are mainly caught up higher.
-		// However we contend that server errors on the tool call should also count as protocol
-		// Everything else should be treated as a success from an http perspective and wrapped in the json-rpc format.
 		if !status.is_server_error() {
 			let lim = crate::http::response_buffer_limit(&response);
 			let content_encoding = response.headers().typed_get::<headers::ContentEncoding>();
@@ -950,7 +969,9 @@ impl Handler {
 			.1;
 
 			if body_bytes.is_empty() {
-				return Ok(CallToolResult::success(vec![]));
+				let mut result = CallToolResult::success(vec![]);
+				result.is_error = Some(status.is_client_error());
+				return Ok(result);
 			}
 			let encode = |b: &[u8]| base64::engine::general_purpose::STANDARD.encode(b);
 			// The bytes decide for anything not declared text-like so text formats missing from is_text_like still arrive as text.
@@ -966,22 +987,24 @@ impl Handler {
 						ResourceContents::blob(data, format!("tool://{name}")).with_mime_type(mime),
 					),
 				};
-				return Ok(CallToolResult::success(vec![block]));
+				let mut result = CallToolResult::success(vec![block]);
+				result.is_error = Some(status.is_client_error());
+				return Ok(result);
 			}
 
 			// JSON is attempted first even for text types because some upstreams mislabel JSON bodies.
 			// Per MCP spec https://modelcontextprotocol.io/specification/2025-06-18/server/tools#structured-content:
 			//   "a tool that returns structured content SHOULD also return the serialized JSON in a TextContent block"
 			// Note: This part of the spec is in flux, see https://github.com/modelcontextprotocol/modelcontextprotocol/issues/1624
-			Ok(
-				match serde_json::from_slice::<serde_json::Value>(&body_bytes) {
-					Ok(val @ (Value::Object(_) | Value::Null)) => CallToolResult::structured(val),
-					Ok(data) => CallToolResult::structured(json!({ "data": data })),
-					Err(_) => CallToolResult::success(vec![ContentBlock::text(String::from_utf8_lossy(
-						&body_bytes,
-					))]),
-				},
-			)
+			let mut result = match serde_json::from_slice::<serde_json::Value>(&body_bytes) {
+				Ok(val @ (Value::Object(_) | Value::Null)) => CallToolResult::structured(val),
+				Ok(data) => CallToolResult::structured(json!({ "data": data })),
+				Err(_) => CallToolResult::success(vec![ContentBlock::text(String::from_utf8_lossy(
+					&body_bytes,
+				))]),
+			};
+			result.is_error = Some(status.is_client_error());
+			Ok(result)
 		} else {
 			let lim = crate::http::response_buffer_limit(&response);
 			let body = String::from_utf8(
@@ -1001,7 +1024,7 @@ impl Handler {
 	}
 
 	pub fn tools(&self) -> Vec<Tool> {
-		self.tools.clone().into_iter().map(|(t, _)| t).collect()
+		self.tools.iter().map(|(t, _)| t.clone()).collect()
 	}
 }
 

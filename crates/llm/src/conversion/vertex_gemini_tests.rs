@@ -7,12 +7,7 @@ fn req(v: Value) -> types::completions::Request {
 }
 
 fn to_gemini(v: Value) -> Value {
-	let bytes = from_completions::translate(&req(v), true).expect("translate ok");
-	serde_json::from_slice(&bytes).expect("valid json")
-}
-
-fn to_gemini_api(v: Value) -> Value {
-	let bytes = from_completions::translate(&req(v), false).expect("translate ok");
+	let bytes = from_completions::translate(&req(v)).expect("translate ok");
 	serde_json::from_slice(&bytes).expect("valid json")
 }
 
@@ -141,15 +136,12 @@ fn empty_messages_get_synthetic_user_entry() {
 
 #[test]
 fn gs_url_without_extension_or_hint_is_rejected() {
-	let err = from_completions::translate(
-		&req(json!({
-			"model": "gemini-2.5-flash",
-			"messages": [{ "role": "user", "content": [
-				{ "type": "image_url", "image_url": { "url": "gs://bucket/object" } }
-			]}]
-		})),
-		true,
-	);
+	let err = from_completions::translate(&req(json!({
+		"model": "gemini-2.5-flash",
+		"messages": [{ "role": "user", "content": [
+			{ "type": "image_url", "image_url": { "url": "gs://bucket/object" } }
+		]}]
+	})));
 	assert!(
 		err.is_err(),
 		"extension-less gs:// with no MIME hint must be rejected before egress"
@@ -208,12 +200,9 @@ fn file_gs_uri_takes_mime_from_filename() {
 
 #[test]
 fn file_gs_uri_without_extension_or_hint_is_rejected() {
-	let err = from_completions::translate(
-		&req(file_content(json!({
-			"file_data": "gs://bucket/object"
-		}))),
-		true,
-	);
+	let err = from_completions::translate(&req(file_content(json!({
+		"file_data": "gs://bucket/object"
+	}))));
 	assert!(
 		err.is_err(),
 		"extension-less gs:// file with no MIME hint must be rejected before egress"
@@ -234,12 +223,9 @@ fn data_url_without_media_type_falls_back_to_filename() {
 
 #[test]
 fn data_url_without_media_type_or_filename_is_rejected() {
-	let err = from_completions::translate(
-		&req(file_content(
-			json!({ "file_data": "data:;base64,JVBERi0xLjQK" }),
-		)),
-		true,
-	);
+	let err = from_completions::translate(&req(file_content(
+		json!({ "file_data": "data:;base64,JVBERi0xLjQK" }),
+	)));
 	assert!(
 		err.is_err(),
 		"an empty mimeType is rejected by Vertex, so it must not be sent"
@@ -259,10 +245,7 @@ fn raw_base64_file_data_takes_mime_from_filename() {
 
 #[test]
 fn raw_base64_file_data_without_a_mime_source_is_rejected() {
-	let err = from_completions::translate(
-		&req(file_content(json!({ "file_data": "JVBERi0xLjQK" }))),
-		true,
-	);
+	let err = from_completions::translate(&req(file_content(json!({ "file_data": "JVBERi0xLjQK" }))));
 	assert!(
 		err.is_err(),
 		"raw base64 with no filename or hint cannot yield the mimeType Vertex requires"
@@ -283,10 +266,7 @@ fn file_id_holding_a_gs_uri_becomes_file_data() {
 fn file_id_is_rejected_rather_than_dropped() {
 	// Vertex has no OpenAI Files store, so an opaque file_id cannot be resolved. It must
 	// error rather than silently vanish from the request (#3117).
-	let err = from_completions::translate(
-		&req(file_content(json!({ "file_id": "file-abc123" }))),
-		true,
-	);
+	let err = from_completions::translate(&req(file_content(json!({ "file_id": "file-abc123" }))));
 	let err = err.expect_err("opaque file_id must be rejected");
 	// Load-bearing: classify_ai_request maps UnsupportedConversion to 400, InvalidResponse to 503.
 	assert!(
@@ -301,10 +281,7 @@ fn file_id_is_rejected_rather_than_dropped() {
 
 #[test]
 fn file_part_without_data_or_id_is_rejected() {
-	let err = from_completions::translate(
-		&req(file_content(json!({ "filename": "report.pdf" }))),
-		true,
-	);
+	let err = from_completions::translate(&req(file_content(json!({ "filename": "report.pdf" }))));
 	assert!(
 		err.is_err(),
 		"a file part carrying no payload must be rejected"
@@ -313,12 +290,9 @@ fn file_part_without_data_or_id_is_rejected() {
 
 #[test]
 fn rejected_signed_url_omits_query_from_error() {
-	let err = from_completions::translate(
-		&req(file_content(json!({
-			"file_id": "https://storage.googleapis.com/bucket/object?X-Goog-Signature=secret"
-		}))),
-		true,
-	)
+	let err = from_completions::translate(&req(file_content(json!({
+		"file_id": "https://storage.googleapis.com/bucket/object?X-Goog-Signature=secret"
+	}))))
 	.expect_err("extension-less URL without a MIME hint must be rejected");
 	let msg = err.to_string();
 	assert!(!msg.contains("secret"), "{msg}");
@@ -341,15 +315,12 @@ fn empty_string_user_content_is_preserved() {
 
 #[test]
 fn http_image_url_is_rejected() {
-	let err = from_completions::translate(
-		&req(json!({
-			"model": "gemini-2.5-flash",
-			"messages": [{ "role": "user", "content": [
-				{ "type": "image_url", "image_url": { "url": "https://example.com/cat.png" } }
-			]}]
-		})),
-		true,
-	);
+	let err = from_completions::translate(&req(json!({
+		"model": "gemini-2.5-flash",
+		"messages": [{ "role": "user", "content": [
+			{ "type": "image_url", "image_url": { "url": "https://example.com/cat.png" } }
+		]}]
+	})));
 	assert!(err.is_err(), "http(s) image_url must be rejected");
 }
 
@@ -605,25 +576,25 @@ fn out_of_order_tool_results_reorder_to_call_order() {
 // ---------- Request: generationConfig / structured outputs / thinking ----------
 
 #[test]
-fn response_format_json_schema_unwraps_to_response_schema() {
+fn response_format_json_schema_passes_through_to_response_json_schema() {
+	let schema = json!({ "type": "object", "properties": { "a": { "type": "string" } } });
 	let g = to_gemini(json!({
 		"model": "gemini-2.5-flash",
 		"messages": [{ "role": "user", "content": "x" }],
 		"response_format": { "type": "json_schema", "json_schema": {
 			"name": "out", "strict": true,
-			"schema": { "type": "object", "properties": { "a": { "type": "string" } } }
+			"schema": schema
 		}}
 	}));
 	assert_eq!(
 		g["generationConfig"]["responseMimeType"],
 		"application/json"
 	);
-	assert_eq!(g["generationConfig"]["responseSchema"]["type"], "object");
-	// The wrapper fields (name/strict) must be dropped.
+	// The raw schema passes through verbatim; the wrapper fields (name/strict) are dropped.
+	assert_eq!(g["generationConfig"]["responseJsonSchema"], schema);
 	assert!(
-		g["generationConfig"]["responseSchema"]
-			.get("strict")
-			.is_none()
+		g["generationConfig"].get("responseSchema").is_none(),
+		"the legacy responseSchema must not be set"
 	);
 }
 
@@ -638,204 +609,91 @@ fn response_format_json_object_sets_mime_only() {
 		g["generationConfig"]["responseMimeType"],
 		"application/json"
 	);
-	assert!(g["generationConfig"].get("responseSchema").is_none());
+	assert!(g["generationConfig"].get("responseJsonSchema").is_none());
 }
 
-/// Gemini's responseSchema subset rejects $defs/$ref, so the translator must inline the $ref and
-/// drop $defs before egress. additionalProperties is supported and must be preserved.
+/// `responseJsonSchema` natively supports $defs/$ref/additionalProperties, so a Pydantic-style
+/// schema passes through verbatim — no inlining, no key stripping.
 #[test]
-fn response_format_inlines_pydantic_defs_and_refs() {
-	let g = to_gemini(json!({
-		"model": "gemini-2.5-flash",
-		"messages": [{ "role": "user", "content": "list the events" }],
-		"response_format": {
-			"type": "json_schema",
-			"json_schema": {
-				"name": "EventsList",
-				"strict": true,
-				"schema": {
-					"$defs": {
-						"CalendarEvent": {
-							"additionalProperties": false,
-							"properties": {
-								"name": { "title": "Name", "type": "string" },
-								"date": { "title": "Date", "type": "string" },
-								"participants": { "items": { "type": "string" }, "title": "Participants", "type": "array" }
-							},
-							"required": ["name", "date", "participants"],
-							"title": "CalendarEvent",
-							"type": "object"
-						}
-					},
-					"additionalProperties": false,
-					"properties": {
-						"events": { "items": { "$ref": "#/$defs/CalendarEvent" }, "title": "Events", "type": "array" }
-					},
-					"required": ["events"],
-					"title": "EventsList",
-					"type": "object"
-				}
+fn response_format_passes_pydantic_defs_and_refs_through() {
+	let schema = json!({
+		"$defs": {
+			"CalendarEvent": {
+				"additionalProperties": false,
+				"properties": {
+					"name": { "title": "Name", "type": "string" },
+					"date": { "title": "Date", "type": "string" },
+					"participants": { "items": { "type": "string" }, "title": "Participants", "type": "array" }
+				},
+				"required": ["name", "date", "participants"],
+				"title": "CalendarEvent",
+				"type": "object"
 			}
-		}
-	}));
-	let schema = &g["generationConfig"]["responseSchema"];
-	let s = serde_json::to_string(schema).unwrap();
-	assert!(
-		!s.contains("$ref"),
-		"Vertex rejects $ref in responseSchema: {s}"
-	);
-	assert!(
-		!s.contains("$defs"),
-		"Vertex rejects $defs in responseSchema: {s}"
-	);
-	// The referenced CalendarEvent must be inlined where the $ref was.
-	assert_eq!(schema["properties"]["events"]["items"]["type"], "object");
-	assert!(
-		schema["properties"]["events"]["items"]["properties"]
-			.get("name")
-			.is_some(),
-		"inlined object lost its properties: {s}"
-	);
-}
-
-/// Reproduces the exact Vertex 400 verbatim:
-///   Unknown name "$defs" at 'generation_config.response_schema'
-///   Unknown name "$ref" at 'generation_config.response_schema.properties[3].value.any_of[0].items'
-/// `properties[3]` is `options`, whose `anyOf[0].items.$ref` points at `#/$defs/SelectOption`. This
-/// one payload exercises every construct the normalizer must handle: top-level `$defs`, a `$ref`
-/// nested under `anyOf[0].items`, two `{type: null}` anyOf branches (`options`, `copy_value_from`),
-/// and `additionalProperties: false`.
-#[test]
-fn response_format_inlines_real_dialog_question_schema() {
-	let g = to_gemini(json!({
-		"model": "gemini-2.5-flash",
-		"messages": [{ "role": "user", "content": "h" }],
-		"response_format": {
-			"type": "json_schema",
-			"json_schema": {
-				"name": "DialogQuestionDynamic",
-				"strict": true,
-				"schema": {
-					"$defs": {
-						"SelectOption": {
-							"description": "A single option for select/multi_select/boolean questions.",
-							"properties": {
-								"id": { "title": "Id", "type": "string" },
-								"label": { "title": "Label", "type": "string" }
-							},
-							"required": ["id", "label"],
-							"title": "SelectOption",
-							"type": "object",
-							"additionalProperties": false
-						}
-					},
-					"properties": {
-						"information_id": { "enum": ["2l8I2VKmjQ"], "title": "Information Id", "type": "string" },
-						"question_text": { "title": "Question Text", "type": "string" },
-						"question_type": {
-							"enum": ["select", "multi_select", "boolean", "number", "string", "address", "timespan"],
-							"title": "Question Type",
-							"type": "string"
-						},
-						"options": {
-							"anyOf": [
-								{ "items": { "$ref": "#/$defs/SelectOption" }, "type": "array" },
-								{ "type": "null" }
-							],
-							"default": null,
-							"title": "Options"
-						},
-						"copy_value_from": {
-							"anyOf": [{ "type": "string" }, { "type": "null" }],
-							"default": null,
-							"title": "Copy Value From"
-						}
-					},
-					"required": ["copy_value_from", "information_id", "options", "question_text", "question_type"],
-					"title": "DialogQuestionDynamic",
-					"type": "object",
-					"additionalProperties": false
-				}
-			}
-		}
-	}));
-	let s = serde_json::to_string(&g["generationConfig"]["responseSchema"]).unwrap();
-	assert!(
-		!s.contains("$ref"),
-		"Vertex rejects $ref (here under options.anyOf[0].items): {s}"
-	);
-	assert!(!s.contains("$defs"), "Vertex rejects $defs: {s}");
-	assert!(
-		!s.contains("\"type\":\"null\""),
-		"anyOf null branches must collapse to nullable; Gemini has no null type: {s}"
-	);
-	// SelectOption must be inlined (its fields survive even though $defs is gone).
-	assert!(
-		s.contains("\"label\""),
-		"inlined SelectOption fields must survive: {s}"
-	);
-}
-
-/// Translate a Messages request declaring one tool with `input_schema`; return its egress parameters.
-fn msg_tool_parameters(input_schema: Value) -> Value {
-	let g = to_gemini_msg(json!({
-		"model": "gemini-2.5-flash",
-		"max_tokens": 64,
-		"messages": [{ "role": "user", "content": "x" }],
-		"tools": [{ "name": "t", "input_schema": input_schema }]
-	}));
-	g["tools"][0]["functionDeclarations"][0]["parameters"].clone()
-}
-
-// Gemini's Schema has no exclusive bounds and rejects the keywords with a 400. Claude Code's
-// built-in tools carry them deep inside array items, so no level may leak them.
-#[test]
-fn tool_schema_drops_exclusive_bounds_at_every_level() {
-	let params = msg_tool_parameters(json!({
-		"type": "object",
+		},
+		"additionalProperties": false,
 		"properties": {
-			"edits": {
-				"type": "array",
-				"items": {
-					"type": "object",
-					"properties": {
-						"count": { "type": "integer", "exclusiveMinimum": 0 },
-						"ratio": { "type": "number", "exclusiveMaximum": 1 }
-					}
-				}
-			}
-		}
-	}));
-	let txt = serde_json::to_string(&params).unwrap();
-	assert!(!txt.contains("exclusiveMinimum"), "{txt}");
-	assert!(!txt.contains("exclusiveMaximum"), "{txt}");
+			"events": { "items": { "$ref": "#/$defs/CalendarEvent" }, "title": "Events", "type": "array" }
+		},
+		"required": ["events"],
+		"title": "EventsList",
+		"type": "object"
+	});
+	assert_eq!(response_json_schema(schema.clone()), schema);
 }
 
-// The bound survives as an inclusive one rather than being dropped, unless the schema already
-// sets the inclusive bound itself, which then wins.
+/// A real-world Pydantic payload exercising every construct the legacy `responseSchema` normalizer
+/// had to rewrite: top-level `$defs`, a `$ref` nested under `anyOf[0].items`, two `{type: null}`
+/// anyOf branches, `default`, and `additionalProperties: false`. All of it is valid JSON Schema,
+/// so `responseJsonSchema` carries it verbatim.
 #[test]
-fn tool_schema_keeps_exclusive_bound_as_inclusive_unless_already_bounded() {
-	let params = msg_tool_parameters(json!({
-		"type": "object",
+fn response_format_passes_real_dialog_question_schema_through() {
+	let schema = json!({
+		"$defs": {
+			"SelectOption": {
+				"description": "A single option for select/multi_select/boolean questions.",
+				"properties": {
+					"id": { "title": "Id", "type": "string" },
+					"label": { "title": "Label", "type": "string" }
+				},
+				"required": ["id", "label"],
+				"title": "SelectOption",
+				"type": "object",
+				"additionalProperties": false
+			}
+		},
 		"properties": {
-			"count": { "type": "integer", "exclusiveMinimum": 0 },
-			"ratio": { "type": "number", "exclusiveMaximum": 1, "maximum": 0.5 }
-		}
-	}));
-	assert_eq!(
-		params["properties"]["count"]["minimum"],
-		json!(0),
-		"{params}"
-	);
-	assert_eq!(
-		params["properties"]["ratio"]["maximum"],
-		json!(0.5),
-		"{params}"
-	);
+			"information_id": { "enum": ["2l8I2VKmjQ"], "title": "Information Id", "type": "string" },
+			"question_text": { "title": "Question Text", "type": "string" },
+			"question_type": {
+				"enum": ["select", "multi_select", "boolean", "number", "string", "address", "timespan"],
+				"title": "Question Type",
+				"type": "string"
+			},
+			"options": {
+				"anyOf": [
+					{ "items": { "$ref": "#/$defs/SelectOption" }, "type": "array" },
+					{ "type": "null" }
+				],
+				"default": null,
+				"title": "Options"
+			},
+			"copy_value_from": {
+				"anyOf": [{ "type": "string" }, { "type": "null" }],
+				"default": null,
+				"title": "Copy Value From"
+			}
+		},
+		"required": ["copy_value_from", "information_id", "options", "question_text", "question_type"],
+		"title": "DialogQuestionDynamic",
+		"type": "object",
+		"additionalProperties": false
+	});
+	assert_eq!(response_json_schema(schema.clone()), schema);
 }
 
-/// Translate a request whose `response_format` wraps `schema`; return the egress `responseSchema`.
-fn response_schema(schema: Value) -> Value {
+/// Translate a request whose `response_format` wraps `schema`; return the egress
+/// `responseJsonSchema` (raw pass-through).
+fn response_json_schema(schema: Value) -> Value {
 	let g = to_gemini(json!({
 		"model": "gemini-2.5-flash",
 		"messages": [{ "role": "user", "content": "x" }],
@@ -844,13 +702,125 @@ fn response_schema(schema: Value) -> Value {
 			"json_schema": { "name": "T", "strict": true, "schema": schema }
 		}
 	}));
-	g["generationConfig"]["responseSchema"].clone()
+	g["generationConfig"]["responseJsonSchema"].clone()
 }
 
-// Case 1: additionalProperties: false must be preserved at every level (Gemini supports it).
+/// Tool parameters egress as `parametersJsonSchema`: `allOf` is flattened into its parent and
+/// `const` becomes a single-value `enum`, at any depth; every other keyword passes through. A
+/// multi-member `allOf` inlines its `$ref` members so their fields merge; a lone one keeps its `$ref`.
 #[test]
-fn gemini_schema_preserves_additional_properties_false() {
-	let s = response_schema(json!({
+fn tool_parameters_flatten_allof_and_rewrite_const() {
+	let g = to_gemini(json!({
+		"model": "gemini-2.5-flash",
+		"messages": [{ "role": "user", "content": "x" }],
+		"tools": [{ "type": "function", "function": { "name": "T", "parameters": {
+			"$defs": {
+				"Click": {
+					"type": "object",
+					"properties": { "kind": { "const": "click" }, "x": { "type": ["integer", "null"] } },
+					"additionalProperties": false
+				},
+				"A": { "properties": { "a": { "type": "string" } }, "required": ["a"] }
+			},
+			"type": "object",
+			"allOf": [
+				{ "$ref": "#/$defs/A" },
+				{ "properties": { "b": { "type": "integer", "enum": [1, 2] } }, "required": ["b"] }
+			],
+			"properties": {
+				"event": { "allOf": [{ "$ref": "#/$defs/Click" }], "description": "the event" }
+			}
+		} } }]
+	}));
+	assert_eq!(
+		g["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
+		json!({
+			"$defs": {
+				"Click": {
+					"type": "object",
+					"properties": { "kind": { "enum": ["click"] }, "x": { "type": ["integer", "null"] } },
+					"additionalProperties": false
+				},
+				"A": { "properties": { "a": { "type": "string" } }, "required": ["a"] }
+			},
+			"type": "object",
+			"properties": {
+				"event": { "$ref": "#/$defs/Click", "description": "the event" },
+				"a": { "type": "string" },
+				"b": { "type": "integer", "enum": [1, 2] }
+			},
+			"required": ["a", "b"]
+		})
+	);
+}
+
+/// Each `$defs` entry is normalized independently of the root, so a composition reused there is
+/// inlined again; a lone `allOf` `$ref` beside the parent's own `$ref` is inlined; nested `allOf`s
+/// from several members all merge; a target reached twice through one node is merged once.
+#[test]
+fn tool_parameters_allof_refs_are_not_dropped() {
+	let g = to_gemini(json!({
+		"model": "gemini-2.5-flash",
+		"messages": [{ "role": "user", "content": "x" }],
+		"tools": [{ "type": "function", "function": { "name": "T", "parameters": {
+			"$defs": {
+				"A": { "properties": { "a": { "type": "string" } }, "required": ["a"] },
+				"B": { "properties": { "b": { "type": "string" } }, "required": ["b"] },
+				"C": { "allOf": [{ "$ref": "#/$defs/A" }, { "$ref": "#/$defs/B" }] },
+				"D": { "$ref": "#/$defs/A", "allOf": [{ "$ref": "#/$defs/B" }] },
+				"E": { "allOf": [{ "allOf": [{ "$ref": "#/$defs/A" }] }, { "allOf": [{ "$ref": "#/$defs/B" }] }] },
+				"L": { "allOf": [{ "$ref": "#/$defs/A" }, { "properties": { "l": { "type": "string" } } }] },
+				"R": { "allOf": [{ "$ref": "#/$defs/A" }, { "properties": { "r": { "type": "string" } } }] },
+				"F": { "allOf": [{ "$ref": "#/$defs/L" }, { "$ref": "#/$defs/R" }] }
+			},
+			"type": "object",
+			"allOf": [{ "$ref": "#/$defs/A" }, { "$ref": "#/$defs/B" }]
+		} } }]
+	}));
+	assert_eq!(
+		g["tools"][0]["functionDeclarations"][0]["parametersJsonSchema"],
+		json!({
+			"$defs": {
+				"A": { "properties": { "a": { "type": "string" } }, "required": ["a"] },
+				"B": { "properties": { "b": { "type": "string" } }, "required": ["b"] },
+				"C": {
+					"properties": { "a": { "type": "string" }, "b": { "type": "string" } },
+					"required": ["a", "b"]
+				},
+				"D": { "$ref": "#/$defs/A", "properties": { "b": { "type": "string" } }, "required": ["b"] },
+				"E": {
+					"properties": { "a": { "type": "string" }, "b": { "type": "string" } },
+					"required": ["a", "b"]
+				},
+				"L": {
+					"properties": { "a": { "type": "string" }, "l": { "type": "string" } },
+					"required": ["a"]
+				},
+				"R": {
+					"properties": { "a": { "type": "string" }, "r": { "type": "string" } },
+					"required": ["a"]
+				},
+				"F": {
+					"properties": {
+						"a": { "type": "string" },
+						"l": { "type": "string" },
+						"r": { "type": "string" }
+					},
+					"required": ["a"]
+				}
+			},
+			"type": "object",
+			"properties": { "a": { "type": "string" }, "b": { "type": "string" } },
+			"required": ["a", "b"]
+		})
+	);
+}
+
+// Case 1: additionalProperties: false must be preserved at every level (responseJsonSchema
+// supports it natively).
+#[test]
+fn response_json_schema_preserves_additional_properties_false() {
+	let s = response_json_schema(json!({
 		"type": "object",
 		"additionalProperties": false,
 		"properties": {
@@ -871,323 +841,9 @@ fn gemini_schema_preserves_additional_properties_false() {
 	);
 }
 
-// Case 2: the same normalization must run on tool parameters (the ADK path), not just responseSchema.
-#[test]
-fn tool_parameters_inline_defs_and_refs() {
-	let g = to_gemini(json!({
-		"model": "gemini-2.5-flash",
-		"messages": [{ "role": "user", "content": "x" }],
-		"tools": [{
-			"type": "function",
-			"function": {
-				"name": "save",
-				"description": "save events",
-				"parameters": {
-					"$defs": {
-						"Event": {
-							"type": "object",
-							"additionalProperties": false,
-							"properties": { "name": { "type": "string" } },
-							"required": ["name"]
-						}
-					},
-					"type": "object",
-					"additionalProperties": false,
-					"properties": {
-						"events": { "type": "array", "items": { "$ref": "#/$defs/Event" } }
-					},
-					"required": ["events"]
-				}
-			}
-		}]
-	}));
-	let params = &g["tools"][0]["functionDeclarations"][0]["parameters"];
-	let txt = serde_json::to_string(params).unwrap();
-	assert!(
-		!txt.contains("$ref"),
-		"tool parameters must inline $ref: {txt}"
-	);
-	assert!(
-		!txt.contains("$defs"),
-		"tool parameters must drop $defs: {txt}"
-	);
-	// Unlike responseSchema on Vertex, the tool path strips additionalProperties (preserve_ap=false).
-	assert!(
-		!txt.contains("additionalProperties"),
-		"tool parameters must drop additionalProperties: {txt}"
-	);
-	assert_eq!(params["properties"]["events"]["items"]["type"], "object");
-}
-
-// Case 3: Pydantic wraps a described nested-model field as {allOf:[{$ref}], description} (or a
-// $ref with siblings). Gemini supports neither; the single allOf member must be flattened into the
-// parent, not dropped (dropping would lose the type).
-#[test]
-fn gemini_schema_flattens_allof_single_ref() {
-	let s = response_schema(json!({
-		"$defs": {
-			"Inner": {
-				"type": "object",
-				"additionalProperties": false,
-				"properties": { "a": { "type": "string" } }
-			}
-		},
-		"type": "object",
-		"additionalProperties": false,
-		"properties": {
-			"inner": { "allOf": [{ "$ref": "#/$defs/Inner" }], "description": "the inner object" }
-		}
-	}));
-	let txt = serde_json::to_string(&s).unwrap();
-	assert!(
-		!txt.contains("allOf"),
-		"single-member allOf must be flattened: {txt}"
-	);
-	assert!(
-		!txt.contains("$ref"),
-		"the ref inside allOf must be inlined: {txt}"
-	);
-	assert!(!txt.contains("$defs"), "must drop $defs: {txt}");
-	assert_eq!(
-		s["properties"]["inner"]["type"], "object",
-		"flattened type lost: {txt}"
-	);
-	assert_eq!(
-		s["properties"]["inner"]["description"], "the inner object",
-		"sibling description must be preserved: {txt}"
-	);
-}
-
-// Case 3b: a multi-member allOf must merge every member's `properties` and `required` into the
-// parent, not keep only the first. JSON-Schema composition (`allOf: [A, B]`) commonly carries
-// disjoint property sets; first-wins insertion silently drops all but the first member.
-#[test]
-fn gemini_schema_merges_multi_member_allof() {
-	let s = response_schema(json!({
-		"type": "object",
-		"allOf": [
-			{ "properties": { "a": { "type": "string" } }, "required": ["a"] },
-			{ "properties": { "b": { "type": "integer" } }, "required": ["b"] }
-		]
-	}));
-	let txt = serde_json::to_string(&s).unwrap();
-	assert!(!txt.contains("allOf"), "allOf must be flattened: {txt}");
-	assert_eq!(
-		s["properties"]["a"]["type"], "string",
-		"first member's property must survive: {txt}"
-	);
-	assert_eq!(
-		s["properties"]["b"]["type"], "integer",
-		"second member's property must not be dropped: {txt}"
-	);
-	let required = s["required"].as_array().expect("required array");
-	assert!(
-		required.iter().any(|r| r == "a"),
-		"first member's required must survive: {txt}"
-	);
-	assert!(
-		required.iter().any(|r| r == "b"),
-		"second member's required must be unioned in, not dropped: {txt}"
-	);
-}
-
-// Case 4: Pydantic `Literal["a"]` emits {const: "a"}. Gemini has no const; preserve the constraint
-// as a single-value string enum (litellm drops const, which silently loses it).
-#[test]
-fn gemini_schema_converts_const_to_enum() {
-	let s = response_schema(json!({
-		"type": "object",
-		"additionalProperties": false,
-		"properties": { "kind": { "const": "a", "title": "Kind" } }
-	}));
-	let txt = serde_json::to_string(&s).unwrap();
-	assert!(!txt.contains("\"const\""), "Gemini rejects const: {txt}");
-	assert_eq!(
-		s["properties"]["kind"]["enum"][0], "a",
-		"const value must be preserved as a single-element enum: {txt}"
-	);
-	assert_eq!(
-		s["properties"]["kind"]["type"], "string",
-		"enum needs a string type: {txt}"
-	);
-}
-
-// Case 4b: JSON Schema `oneOf` is how tagged unions are expressed (zod, TypeBox, OpenAPI). Gemini's
-// Schema proto only has `any_of`; it silently ignores `oneOf` rather than rejecting it, and the
-// normalizer used to strip it, so the node lost its type and Gemini returned empty objects.
-// `oneOf` must be rewritten to `anyOf` with every member intact.
-#[test]
-fn gemini_schema_rewrites_oneof_to_anyof() {
-	let s = response_schema(json!({
-		"type": "object",
-		"required": ["events"],
-		"properties": {
-			"events": {
-				"type": "array",
-				"items": {
-					"oneOf": [
-						{
-							"type": "object",
-							"required": ["kind", "x", "y"],
-							"properties": {
-								"kind": { "type": "string", "enum": ["click"] },
-								"x": { "type": "integer" },
-								"y": { "type": "integer" }
-							}
-						},
-						{
-							"type": "object",
-							"required": ["kind", "key"],
-							"properties": {
-								"kind": { "type": "string", "enum": ["keypress"] },
-								"key": { "type": "string" }
-							}
-						}
-					]
-				}
-			}
-		}
-	}));
-	let txt = serde_json::to_string(&s).unwrap();
-	assert!(!txt.contains("oneOf"), "oneOf must be rewritten: {txt}");
-	let items = &s["properties"]["events"]["items"];
-	let any_of = items["anyOf"]
-		.as_array()
-		.unwrap_or_else(|| panic!("oneOf must become anyOf, not be dropped: {txt}"));
-	assert_eq!(any_of.len(), 2, "both branches must survive: {txt}");
-	assert_eq!(any_of[0]["properties"]["kind"]["enum"][0], "click", "{txt}");
-	assert_eq!(any_of[0]["properties"]["x"]["type"], "integer", "{txt}");
-	assert_eq!(
-		any_of[1]["properties"]["kind"]["enum"][0], "keypress",
-		"{txt}"
-	);
-	assert_eq!(any_of[1]["properties"]["key"]["type"], "string", "{txt}");
-}
-
-// Case 4c: the same rewrite must apply on the tool-parameters path. This is the exact payload from
-// agentgateway/agentgateway#3880, where Gemini answered `{"events":[{},{}]}`.
-#[test]
-fn tool_parameters_rewrite_oneof_to_anyof() {
-	let g = to_gemini(json!({
-		"model": "gemini-2.5-flash",
-		"tool_choice": "required",
-		"messages": [{
-			"role": "user",
-			"content": "The user clicked at (10, 20), then pressed Enter. Record both events."
-		}],
-		"tools": [{
-			"type": "function",
-			"function": {
-				"name": "record_events",
-				"parameters": {
-					"type": "object",
-					"required": ["events"],
-					"properties": {
-						"events": {
-							"type": "array",
-							"items": {
-								"oneOf": [
-									{
-										"type": "object",
-										"required": ["kind", "x", "y"],
-										"properties": {
-											"kind": { "type": "string", "enum": ["click"] },
-											"x": { "type": "integer" },
-											"y": { "type": "integer" }
-										}
-									},
-									{
-										"type": "object",
-										"required": ["kind", "key"],
-										"properties": {
-											"kind": { "type": "string", "enum": ["keypress"] },
-											"key": { "type": "string" }
-										}
-									}
-								]
-							}
-						}
-					}
-				}
-			}
-		}]
-	}));
-	let params = &g["tools"][0]["functionDeclarations"][0]["parameters"];
-	let txt = serde_json::to_string(params).unwrap();
-	assert!(!txt.contains("oneOf"), "oneOf must be rewritten: {txt}");
-	let items = &params["properties"]["events"]["items"];
-	assert_ne!(
-		items,
-		&json!({}),
-		"items must not collapse to an empty schema: {txt}"
-	);
-	let any_of = items["anyOf"]
-		.as_array()
-		.unwrap_or_else(|| panic!("oneOf must become anyOf, not be dropped: {txt}"));
-	assert_eq!(any_of.len(), 2, "both branches must survive: {txt}");
-	assert_eq!(any_of[0]["type"], "object", "{txt}");
-	assert_eq!(any_of[1]["type"], "object", "{txt}");
-}
-
-// Case 4d: Pydantic emits a discriminated union as `{oneOf: [{$ref}, {$ref}], discriminator: {...}}`.
-// The refs inside the rewritten members must still be inlined, the sibling description kept, and
-// the unsupported `discriminator` dropped.
-#[test]
-fn gemini_schema_rewrites_oneof_of_refs() {
-	let s = response_schema(json!({
-		"$defs": {
-			"Click": {
-				"type": "object",
-				"properties": { "kind": { "const": "click" }, "x": { "type": "integer" } },
-				"required": ["kind", "x"]
-			},
-			"Keypress": {
-				"type": "object",
-				"properties": { "kind": { "const": "keypress" }, "key": { "type": "string" } },
-				"required": ["kind", "key"]
-			}
-		},
-		"type": "object",
-		"properties": {
-			"event": {
-				"oneOf": [{ "$ref": "#/$defs/Click" }, { "$ref": "#/$defs/Keypress" }],
-				"discriminator": { "propertyName": "kind" },
-				"description": "what happened"
-			}
-		}
-	}));
-	let txt = serde_json::to_string(&s).unwrap();
-	assert!(!txt.contains("oneOf"), "oneOf must be rewritten: {txt}");
-	assert!(
-		!txt.contains("$ref"),
-		"refs inside oneOf must be inlined: {txt}"
-	);
-	assert!(!txt.contains("$defs"), "must drop $defs: {txt}");
-	assert!(
-		!txt.contains("discriminator"),
-		"Gemini has no discriminator: {txt}"
-	);
-	let event = &s["properties"]["event"];
-	assert_eq!(
-		event["description"], "what happened",
-		"sibling description must be preserved: {txt}"
-	);
-	let any_of = event["anyOf"]
-		.as_array()
-		.unwrap_or_else(|| panic!("oneOf must become anyOf, not be dropped: {txt}"));
-	assert_eq!(any_of.len(), 2, "both branches must survive: {txt}");
-	assert_eq!(any_of[0]["properties"]["kind"]["enum"][0], "click", "{txt}");
-	assert_eq!(any_of[0]["properties"]["x"]["type"], "integer", "{txt}");
-	assert_eq!(
-		any_of[1]["properties"]["kind"]["enum"][0], "keypress",
-		"{txt}"
-	);
-	assert_eq!(any_of[1]["properties"]["key"]["type"], "string", "{txt}");
-}
-
 // Case 5: string formats pass through to Gemini.
 #[test]
-fn gemini_schema_keeps_formats() {
+fn response_json_schema_keeps_formats() {
 	let schema = json!({
 		"type": "object",
 		"additionalProperties": false,
@@ -1200,166 +856,14 @@ fn gemini_schema_keeps_formats() {
 			"big": { "type": "integer", "format": "int64" }
 		}
 	});
-	for is_vertex in [true, false] {
-		let g = from_completions::translate(
-			&req(json!({
-				"model": "gemini-2.5-flash",
-				"messages": [{ "role": "user", "content": "x" }],
-				"response_format": {
-					"type": "json_schema",
-					"json_schema": { "name": "T", "strict": true, "schema": schema }
-				}
-			})),
-			is_vertex,
-		)
-		.expect("translate ok");
-		let g: Value = serde_json::from_slice(&g).expect("valid json");
-		let props = &g["generationConfig"]["responseSchema"]["properties"];
-		for (field, format) in [
-			("when", "date-time"),
-			("day", "date"),
-			("at", "time"),
-			("id", "uuid"),
-			("mail", "email"),
-			("big", "int64"),
-		] {
-			assert_eq!(
-				props[field]["format"], format,
-				"is_vertex={is_vertex}: {props}"
-			);
-		}
-	}
+	assert_eq!(response_json_schema(schema.clone()), schema);
 }
 
+// Case 11: Dict[str, X] emits a typed `additionalProperties` schema. responseJsonSchema supports
+// it natively, so both the boolean false form and the Schema-object form pass through.
 #[test]
-fn tool_parameters_keep_string_formats() {
-	let g = to_gemini_api(json!({
-		"model": "gemini-2.5-flash",
-		"messages": [{ "role": "user", "content": "x" }],
-		"tools": [{
-			"type": "function",
-			"function": {
-				"name": "book",
-				"parameters": {
-					"type": "object",
-					"properties": {
-						"day": { "type": "string", "format": "date" },
-						"id": { "type": "string", "format": "uuid" }
-					}
-				}
-			}
-		}]
-	}));
-	let props = &g["tools"][0]["functionDeclarations"][0]["parameters"]["properties"];
-	assert_eq!(props["day"]["format"], "date", "{props}");
-	assert_eq!(props["id"]["format"], "uuid", "{props}");
-}
-
-// Case 6: JSON Schema `type` arrays are not allowed. A `null` member becomes `nullable`; a genuine
-// union becomes `anyOf`.
-#[test]
-fn gemini_schema_normalizes_multitype_arrays() {
-	let s = response_schema(json!({
-		"type": "object",
-		"additionalProperties": false,
-		"properties": {
-			"u": { "type": ["string", "integer"] },
-			"o": { "type": ["string", "null"] }
-		}
-	}));
-	assert!(
-		!s["properties"]["u"]["type"].is_array(),
-		"a multi-type union must not stay a type array: {s}"
-	);
-	assert!(
-		s["properties"]["u"].get("anyOf").is_some(),
-		"a multi-type union should become anyOf: {s}"
-	);
-	assert_eq!(
-		s["properties"]["o"]["type"], "string",
-		"null member should drop to a single type: {s}"
-	);
-	assert_eq!(
-		s["properties"]["o"]["nullable"], true,
-		"null member should set nullable: {s}"
-	);
-}
-
-// Case 7: Gemini requires `items` on arrays; a bare array (List[Any]) must get a default item schema.
-#[test]
-fn gemini_schema_array_without_items_gets_items() {
-	let s = response_schema(json!({
-		"type": "object",
-		"additionalProperties": false,
-		"properties": { "tags": { "type": "array" } }
-	}));
-	assert!(
-		s["properties"]["tags"].get("items").is_some(),
-		"array must have items: {s}"
-	);
-}
-
-// Case 8: minItems/maxItems on array types must be preserved so callers can enforce response
-// length constraints (e.g. "return exactly 3 items"). They were previously stripped because they
-// were absent from ALLOWED_SCHEMA_FIELDS.
-#[test]
-fn gemini_schema_preserves_array_length_constraints() {
-	let s = response_schema(json!({
-		"type": "object",
-		"properties": {
-			"tags": {
-				"type": "array",
-				"items": { "type": "string" },
-				"minItems": 2,
-				"maxItems": 5
-			}
-		}
-	}));
-	assert_eq!(
-		s["properties"]["tags"]["minItems"], 2,
-		"minItems must be preserved: {s}"
-	);
-	assert_eq!(
-		s["properties"]["tags"]["maxItems"], 5,
-		"maxItems must be preserved: {s}"
-	);
-}
-
-// Case 9: minProperties/maxProperties constrain the number of keys on an object. Like minItems/
-// maxItems they were absent from ALLOWED_SCHEMA_FIELDS and were silently stripped.
-#[test]
-fn gemini_schema_preserves_object_property_count_constraints() {
-	let s = response_schema(json!({
-		"type": "object",
-		"minProperties": 1,
-		"maxProperties": 4,
-		"properties": { "a": { "type": "string" } }
-	}));
-	assert_eq!(
-		s["minProperties"], 1,
-		"minProperties must be preserved: {s}"
-	);
-	assert_eq!(
-		s["maxProperties"], 4,
-		"maxProperties must be preserved: {s}"
-	);
-}
-
-// Case 10: example provides a sample value for a schema node and is passed through to Gemini.
-#[test]
-fn gemini_schema_preserves_example() {
-	let s = response_schema(json!({
-		"type": "string",
-		"example": "hello"
-	}));
-	assert_eq!(s["example"], "hello", "example must be preserved: {s}");
-}
-
-// Case 11: Dict[str, X] emits a typed `additionalProperties` schema. Gemini supports it, so both
-// the boolean false form and the Schema-object form must be preserved.
-#[test]
-fn gemini_schema_preserves_open_dict_additional_properties() {
-	let s = response_schema(json!({
+fn response_json_schema_preserves_open_dict_additional_properties() {
+	let s = response_json_schema(json!({
 		"type": "object",
 		"additionalProperties": false,
 		"properties": {
@@ -1376,12 +880,11 @@ fn gemini_schema_preserves_open_dict_additional_properties() {
 	);
 }
 
-// Case 11b: Dict[str, Model] puts a $ref under additionalProperties. Now that the key survives,
-// the subtree must be normalized too — $defs is stripped at the root, so an un-inlined $ref here
-// would egress dangling and Vertex 400s.
+// Case 11b: Dict[str, Model] puts a $ref under additionalProperties. responseJsonSchema resolves
+// $defs/$ref server-side, so both pass through untouched.
 #[test]
-fn gemini_schema_inlines_ref_under_additional_properties() {
-	let s = response_schema(json!({
+fn response_json_schema_keeps_ref_under_additional_properties() {
+	let schema = json!({
 		"$defs": {
 			"Person": {
 				"type": "object",
@@ -1393,23 +896,15 @@ fn gemini_schema_inlines_ref_under_additional_properties() {
 		"properties": {
 			"people": { "type": "object", "additionalProperties": { "$ref": "#/$defs/Person" } }
 		}
-	}));
-	let txt = serde_json::to_string(&s).unwrap();
-	assert!(
-		!txt.contains("$ref"),
-		"$ref under additionalProperties must be inlined: {txt}"
-	);
-	assert_eq!(
-		s["properties"]["people"]["additionalProperties"]["properties"]["name"]["type"], "string",
-		"the inlined Person must keep its properties: {s}"
-	);
+	});
+	assert_eq!(response_json_schema(schema.clone()), schema);
 }
 
-// Case 11c: Dict[str, Optional[str]] puts an anyOf null branch under additionalProperties. It must
-// collapse to nullable like anywhere else; Gemini has no null type.
+// Case 11c: Dict[str, Optional[str]] puts an anyOf null branch under additionalProperties.
+// `{"type": "null"}` is valid JSON Schema, so responseJsonSchema carries it verbatim.
 #[test]
-fn gemini_schema_normalizes_nullable_under_additional_properties() {
-	let s = response_schema(json!({
+fn response_json_schema_keeps_native_null_unions() {
+	let schema = json!({
 		"type": "object",
 		"properties": {
 			"meta": {
@@ -1417,19 +912,14 @@ fn gemini_schema_normalizes_nullable_under_additional_properties() {
 				"additionalProperties": { "anyOf": [{ "type": "string" }, { "type": "null" }] }
 			}
 		}
-	}));
-	let txt = serde_json::to_string(&s).unwrap();
-	assert!(
-		!txt.contains("\"type\":\"null\""),
-		"null branch under additionalProperties must collapse to nullable: {txt}"
-	);
+	});
+	assert_eq!(response_json_schema(schema.clone()), schema);
 }
 
-// Case 11d: an empty-object additionalProperties means "anything goes" and must stay empty — the
-// typeless default must not rewrite it into {"type":"object"}.
+// Case 11d: an empty-object additionalProperties means "anything goes" and passes through as-is.
 #[test]
-fn gemini_schema_leaves_empty_additional_properties_alone() {
-	let s = response_schema(json!({
+fn response_json_schema_leaves_empty_additional_properties_alone() {
+	let s = response_json_schema(json!({
 		"type": "object",
 		"properties": { "meta": { "type": "object", "additionalProperties": {} } }
 	}));
@@ -1437,224 +927,6 @@ fn gemini_schema_leaves_empty_additional_properties_alone() {
 		s["properties"]["meta"]["additionalProperties"],
 		json!({}),
 		"empty additionalProperties must stay empty: {s}"
-	);
-}
-
-// Case 11e: the Gemini API (generativelanguage.googleapis.com) rejects additionalProperties in
-// responseSchema, unlike Vertex AI. With is_vertex=false the key must be stripped.
-#[test]
-fn gemini_api_response_schema_strips_additional_properties() {
-	let g = to_gemini_api(json!({
-		"model": "gemini-2.5-flash",
-		"messages": [{ "role": "user", "content": "x" }],
-		"response_format": {
-			"type": "json_schema",
-			"json_schema": { "name": "T", "strict": true, "schema": {
-				"type": "object",
-				"properties": { "answer": { "type": "string", "additionalProperties": false } },
-				"required": ["answer"],
-				"additionalProperties": false
-			}}
-		}
-	}));
-	let s = serde_json::to_string(&g["generationConfig"]["responseSchema"]).unwrap();
-	assert!(
-		!s.contains("additionalProperties"),
-		"Gemini API responseSchema must not contain additionalProperties: {s}"
-	);
-}
-
-// Case 9: a self-referential model must not make the inliner hang. Recursion cannot be represented
-// in Gemini's subset, so $defs is still dropped; the guarantee is termination and a bounded result.
-#[test]
-fn gemini_schema_recursive_model_terminates() {
-	let s = response_schema(json!({
-		"$defs": {
-			"Node": {
-				"type": "object",
-				"additionalProperties": false,
-				"properties": {
-					"value": { "type": "string" },
-					"children": { "type": "array", "items": { "$ref": "#/$defs/Node" } }
-				}
-			}
-		},
-		"type": "object",
-		"additionalProperties": false,
-		"properties": { "root": { "$ref": "#/$defs/Node" } }
-	}));
-	// Reaching this line at all proves the normalizer terminated (no infinite inline loop).
-	let txt = serde_json::to_string(&s).unwrap();
-	assert!(
-		!txt.contains("$defs"),
-		"must drop $defs even for recursive models: {txt}"
-	);
-}
-
-// Case 10: an object schema that omits `type` must get `type: object`.
-#[test]
-fn gemini_schema_adds_missing_object_type() {
-	let s = response_schema(json!({
-		"additionalProperties": false,
-		"properties": { "a": { "type": "string" } }
-	}));
-	assert_eq!(
-		s["type"], "object",
-		"missing object type must be added: {s}"
-	);
-}
-
-// Case 11: Gemini's enum applies to string types; an enum on a non-string field must be dropped.
-#[test]
-fn gemini_schema_drops_enum_on_non_string() {
-	let s = response_schema(json!({
-		"type": "object",
-		"additionalProperties": false,
-		"properties": { "n": { "type": "integer", "enum": [1, 2, 3] } }
-	}));
-	assert!(
-		s["properties"]["n"].get("enum").is_none(),
-		"enum on a non-string field must be dropped: {s}"
-	);
-}
-
-// Optional[Literal["a"]] = {anyOf:[{const:"a"},{type:null}]}. The single-member collapse
-// merges `const` into the parent AFTER the const->enum pass already ran, so the literal is dropped by
-// the whitelist and the field becomes an object. It must survive as a nullable string enum.
-#[test]
-fn gemini_schema_anyof_const_member_preserved_as_nullable_enum() {
-	let s = response_schema(json!({
-		"type": "object",
-		"additionalProperties": false,
-		"properties": {
-			"x": { "anyOf": [{ "const": "a" }, { "type": "null" }], "default": null, "title": "X" }
-		}
-	}));
-	let x = &s["properties"]["x"];
-	assert_eq!(
-		x["type"], "string",
-		"Optional[Literal] must stay a string, not become object: {s}"
-	);
-	assert_eq!(
-		x["enum"][0], "a",
-		"the literal value must be preserved: {s}"
-	);
-	assert_eq!(
-		x["nullable"], true,
-		"the null branch must become nullable: {s}"
-	);
-}
-
-// A `type` array inside a collapsed anyOf member escapes the type-array pass (which ran
-// before the collapse), shipping an illegal JSON-Schema type array to Gemini.
-#[test]
-fn gemini_schema_anyof_type_array_member_normalized() {
-	let s = response_schema(json!({
-		"type": "object",
-		"additionalProperties": false,
-		"properties": {
-			"u": { "anyOf": [{ "type": ["string", "integer"] }, { "type": "null" }] }
-		}
-	}));
-	let u = &s["properties"]["u"];
-	assert!(
-		!u["type"].is_array(),
-		"a type array merged from an anyOf member must be normalized, not shipped: {s}"
-	);
-	assert_eq!(
-		u["nullable"], true,
-		"the null branch must become nullable: {s}"
-	);
-}
-
-// An `allOf` inside a collapsed anyOf member escapes the allOf-flatten (which ran before
-// the collapse), so the inlined inner schema is dropped by the whitelist and its fields are lost.
-#[test]
-fn gemini_schema_anyof_allof_member_flattened() {
-	let s = response_schema(json!({
-		"$defs": {
-			"Inner": {
-				"type": "object",
-				"additionalProperties": false,
-				"properties": { "a": { "type": "string" } }
-			}
-		},
-		"type": "object",
-		"additionalProperties": false,
-		"properties": {
-			"w": { "anyOf": [{ "allOf": [{ "$ref": "#/$defs/Inner" }] }, { "type": "null" }] }
-		}
-	}));
-	let w = &s["properties"]["w"];
-	let txt = serde_json::to_string(w).unwrap();
-	assert!(
-		!txt.contains("allOf"),
-		"allOf merged from an anyOf member must be flattened: {s}"
-	);
-	assert_eq!(
-		w["type"], "object",
-		"the inlined inner type must survive: {s}"
-	);
-	assert!(
-		w["properties"].get("a").is_some(),
-		"the inlined inner properties must survive: {s}"
-	);
-	assert_eq!(
-		w["nullable"], true,
-		"the null branch must become nullable: {s}"
-	);
-}
-
-// A typeless enum ({enum:[...]} with no `type`) is dropped by the enum-on-non-string step
-// (which treats an absent type as non-string) and then retyped as an object, losing the constraint.
-#[test]
-fn gemini_schema_typeless_enum_kept_as_string_enum() {
-	let s = response_schema(json!({
-		"type": "object",
-		"additionalProperties": false,
-		"properties": {
-			"color": { "enum": ["red", "green"] }
-		}
-	}));
-	let color = &s["properties"]["color"];
-	assert_eq!(
-		color["type"], "string",
-		"a typeless enum must default to a string type, not object: {s}"
-	);
-	assert_eq!(
-		color["enum"][0], "red",
-		"the enum values must be preserved: {s}"
-	);
-}
-
-// A non-string const must be typed by its JSON kind, not forced to `string` (which yields
-// an invalid string-typed numeric/boolean enum). A string const stays a string enum.
-#[test]
-fn gemini_schema_non_string_const_typed_by_value_kind() {
-	let s = response_schema(json!({
-		"type": "object",
-		"additionalProperties": false,
-		"properties": {
-			"i": { "const": 5 },
-			"b": { "const": true },
-			"str": { "const": "x" }
-		}
-	}));
-	assert_eq!(
-		s["properties"]["i"]["type"], "integer",
-		"integer const must be typed integer, not string: {s}"
-	);
-	assert_eq!(
-		s["properties"]["b"]["type"], "boolean",
-		"boolean const must be typed boolean, not string: {s}"
-	);
-	assert_eq!(
-		s["properties"]["str"]["type"], "string",
-		"string const stays string: {s}"
-	);
-	assert_eq!(
-		s["properties"]["str"]["enum"][0], "x",
-		"string const preserved as enum: {s}"
 	);
 }
 
@@ -2068,6 +1340,21 @@ fn streaming_usage_suppressed_on_interim_content_chunks() {
 	assert_eq!(c2["choices"][0]["finish_reason"], "stop");
 }
 
+#[test]
+fn response_json_schema_gets_no_property_ordering() {
+	// Issue #4227 is fixed by responseJsonSchema itself: the schema must egress byte-for-byte,
+	// with nothing injected.
+	let schema = json!({
+		"type": "object",
+		"properties": {
+			"name": { "type": "string" },
+			"when": { "type": "string" }
+		},
+		"required": ["name"]
+	});
+	assert_eq!(response_json_schema(schema.clone()), schema);
+}
+
 // ---------- Native Gemini inbound: SSE passthrough with usage extraction ----------
 
 mod passthrough {
@@ -2093,16 +1380,12 @@ mod passthrough {
 	pub(super) fn captured_info() -> Arc<Mutex<LLMInfo>> {
 		Arc::new(Mutex::new(LLMInfo {
 			request: LLMRequest {
-				input_tokens: None,
 				input_format: InputFormat::Gemini,
 				cache_convention: CacheTokenConvention::pending(),
 				request_model: "gemini-2.5-flash".into(),
-				original_model: None,
 				provider: "gcp.vertex_ai".into(),
 				streaming: true,
-				params: Default::default(),
-				prompt: None,
-				provider_state: None,
+				..Default::default()
 			},
 			response: LLMResponse::default(),
 		}))
@@ -2278,7 +1561,7 @@ mod passthrough {
 			.await
 			.expect_err("a body with no complete SSE event must not report success");
 			assert!(
-				err.to_string().contains("unexpected end of stream"),
+				err.to_string().contains("input ended inside an SSE event"),
 				"{err}"
 			);
 			assert_eq!(captured.lock().unwrap().response.total_tokens, None);
@@ -3233,4 +2516,25 @@ fn msg_resp_signed_thought_parts_become_separate_thinking_blocks() {
 	assert_eq!(thinking[0]["signature"], "sig-a");
 	assert_eq!(thinking[1]["thinking"], "second thought");
 	assert_eq!(thinking[1]["signature"], "sig-b");
+}
+
+#[rstest::rstest]
+#[case::snake_case("thinking_config", json!({ "thinkingBudget": 0 }))]
+#[case::camel_case("thinkingConfig", json!({ "includeThoughts": true }))]
+fn explicit_thinking_config_passes_through(#[case] field: &str, #[case] config: Value) {
+	let mut body = json!({
+		"model": "gemini-2.5-pro",
+		"messages": [{ "role": "user", "content": "x" }],
+		"reasoning_effort": "high"
+	});
+	body[field] = config.clone();
+	let g = to_gemini(body);
+	assert_eq!(g["generationConfig"]["thinkingConfig"], config);
+}
+
+#[test]
+fn reply_without_candidates_or_block_stops() {
+	let r = resp(json!({ "candidates": [], "modelVersion": "gemini-2.5-pro" }));
+	assert_eq!(r["choices"][0]["finish_reason"], "stop");
+	assert_eq!(r["choices"][0]["message"]["content"], "");
 }

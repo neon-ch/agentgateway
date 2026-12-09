@@ -39,8 +39,7 @@ impl ProxyError {
 			| ProxyError::ServiceNotFound => ProxyResponseReason::NotFound,
 			ProxyError::NoHealthyEndpoints
 			| ProxyError::InvalidBackendType
-			| ProxyError::DnsResolution
-			| ProxyError::DynamicBackendLoopback
+			| ProxyError::DnsResolution { .. }
 			| ProxyError::NoValidBackends
 			| ProxyError::BackendDoesNotExist => ProxyResponseReason::NoHealthyBackend,
 			ProxyError::UpgradeFailed(_, _)
@@ -49,6 +48,7 @@ impl ProxyError {
 			| ProxyError::ProcessingString(_)
 			| ProxyError::Processing(_)
 			| ProxyError::SubstrateEgressUnavailable(_)
+			| ProxyError::SubstrateEgressMisconfigured(_)
 			| ProxyError::RouteCycleDetected
 			| ProxyError::InvalidListener(_)
 			| ProxyError::Body(_)
@@ -74,6 +74,7 @@ impl ProxyError {
 			ProxyError::MCP(mcp::Error::Authorization(..)) => ProxyResponseReason::Authorization,
 			ProxyError::MCP(_) => ProxyResponseReason::MCP,
 			ProxyError::AuthorizationFailed
+			| ProxyError::DynamicBackendAddressDenied
 			| ProxyError::SubstrateEgressDenied(_)
 			| ProxyError::SubstrateEgressUpgradeDenied(_)
 			| ProxyError::CsrfValidationFailed => ProxyResponseReason::Authorization,
@@ -90,6 +91,7 @@ impl ProxyError {
 			ProxyError::ExtProc(_) => ProxyResponseReason::ExtProc,
 			ProxyError::RateLimitFailed
 			| ProxyError::RateLimitExceeded { .. }
+			| ProxyError::ConcurrencyLimitExceeded { .. }
 			| ProxyError::RemoteRateLimitExceeded { .. }
 			| ProxyError::BudgetExceeded(_) => ProxyResponseReason::RateLimit,
 			ProxyError::GuardrailRejected { .. } => ProxyResponseReason::Guardrail,
@@ -153,6 +155,8 @@ pub enum ProxyResponseReason {
 	MCP,
 	/// The upstream request failed
 	UpstreamFailure,
+	/// The client disconnected before a response was produced
+	DownstreamDisconnect,
 }
 
 impl Display for ProxyResponseReason {
@@ -197,10 +201,10 @@ pub enum ProxyError {
 	NoValidBackends,
 	#[error("backend does not exist")]
 	BackendDoesNotExist,
-	#[error("backends required DNS resolution which failed")]
-	DnsResolution,
-	#[error("dynamic backend resolved to a loopback or link-local address")]
-	DynamicBackendLoopback,
+	#[error("DNS resolution failed for {host}: {reason}")]
+	DnsResolution { host: Strng, reason: anyhow::Error },
+	#[error("dynamic backend resolved to a prohibited address")]
+	DynamicBackendAddressDenied,
 	#[error("failed to apply filters: {0}")]
 	FilterError(#[from] http::filters::Error),
 	#[error("cors: {0}")]
@@ -267,12 +271,16 @@ pub enum ProxyError {
 	SubstrateEgressUpgradeDenied(&'static str),
 	#[error("{0}")]
 	SubstrateEgressUnavailable(String),
+	#[error("{0}")]
+	SubstrateEgressMisconfigured(String),
 	#[error("rate limit exceeded")]
 	RateLimitExceeded {
 		limit: u64,
 		remaining: u64,
 		reset_seconds: u64,
 	},
+	#[error("concurrency limit exceeded")]
+	ConcurrencyLimitExceeded { limit: u32, in_flight: u32 },
 	// remote (RLS) denial; into_response_with_grpc builds the 429 body and headers
 	#[error("rate limit exceeded")]
 	RemoteRateLimitExceeded {
@@ -421,7 +429,8 @@ impl ProxyError {
 		match self {
 			ProxyError::UpstreamCallFailed(_) => true,
 			ProxyError::UpstreamCallTimeout => true,
-			ProxyError::DnsResolution => true,
+			ProxyError::DnsResolution { .. } => true,
+			ProxyError::MCP(mcp::Error::SendError(_, _, retryable)) => *retryable,
 			_ => false,
 		}
 	}
@@ -454,6 +463,7 @@ impl ProxyError {
 			ProxyError::SubstrateEgressDenied(_) => "actor egress policy denied",
 			ProxyError::SubstrateEgressUpgradeDenied(message) => return (*message).into(),
 			ProxyError::SubstrateEgressUnavailable(_) => "service unavailable",
+			ProxyError::SubstrateEgressMisconfigured(_) => "internal error",
 			ProxyError::RequestLimitExceeded => "request limit exceeded",
 			ProxyError::GuardrailRejected { .. } => "request rejected by guardrail",
 			ProxyError::DirectResponse { .. } => "direct response",
@@ -470,9 +480,9 @@ impl ProxyError {
 			| ProxyError::BackendDoesNotExist
 			| ProxyError::ServiceNotFound
 			| ProxyError::InvalidBackendType => "no backends available",
-			ProxyError::DnsResolution => "dns resolution failed",
+			ProxyError::DnsResolution { .. } => "dns resolution failed",
 			ProxyError::FilterError(_) => "filter failed",
-			ProxyError::DynamicBackendLoopback => "backend not allowed",
+			ProxyError::DynamicBackendAddressDenied => "backend not allowed",
 			ProxyError::BackendUnsupportedMirror
 			| ProxyError::Processing(_)
 			| ProxyError::ProcessingString(_) => "internal error",
@@ -495,6 +505,7 @@ impl ProxyError {
 			ProxyError::ExtProc(_) => "external processing failed",
 			ProxyError::RateLimitExceeded { .. } => "rate limit exceeded",
 			ProxyError::RateLimitFailed => "rate limit failed",
+			ProxyError::ConcurrencyLimitExceeded { .. } => "concurrency limit exceeded",
 			ProxyError::InvalidRequest => "invalid request",
 			ProxyError::UpgradeFailed(_, _) => "request upgrade failed",
 			ProxyError::MethodNotAllowed => "method not allowed",
@@ -576,15 +587,16 @@ impl ProxyError {
 				StatusCode::INTERNAL_SERVER_ERROR
 			},
 			ProxyError::McpAuthenticationFailure(_, _) => StatusCode::UNAUTHORIZED,
-			ProxyError::AuthorizationFailed => StatusCode::FORBIDDEN,
+			ProxyError::AuthorizationFailed | ProxyError::DynamicBackendAddressDenied => {
+				StatusCode::FORBIDDEN
+			},
 			ProxyError::SubstrateEgressDenied(_) | ProxyError::SubstrateEgressUpgradeDenied(_) => {
 				StatusCode::FORBIDDEN
 			},
 			ProxyError::SubstrateEgressUnavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
+			ProxyError::SubstrateEgressMisconfigured(_) => StatusCode::INTERNAL_SERVER_ERROR,
 			ProxyError::ExternalAuthorizationFailed(status) => status.unwrap_or(StatusCode::FORBIDDEN),
-
-			ProxyError::DnsResolution => StatusCode::SERVICE_UNAVAILABLE,
-			ProxyError::DynamicBackendLoopback => StatusCode::SERVICE_UNAVAILABLE,
+			ProxyError::DnsResolution { .. } => StatusCode::SERVICE_UNAVAILABLE,
 			ProxyError::NoHealthyEndpoints => StatusCode::SERVICE_UNAVAILABLE,
 			ProxyError::UpstreamCallFailed(_) => StatusCode::SERVICE_UNAVAILABLE,
 			ProxyError::UpstreamCallTimeout => StatusCode::GATEWAY_TIMEOUT,
@@ -600,6 +612,7 @@ impl ProxyError {
 			ProxyError::SubstrateIngressFailed(status, _, _) => status,
 			ProxyError::SubstrateIngressCapacityExhausted => StatusCode::SERVICE_UNAVAILABLE,
 			ProxyError::RateLimitExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
+			ProxyError::ConcurrencyLimitExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
 			ProxyError::RemoteRateLimitExceeded { .. } => StatusCode::TOO_MANY_REQUESTS,
 			ProxyError::BudgetExceeded(_) => StatusCode::TOO_MANY_REQUESTS,
 			// Rate limit service communication failure is a server error (500), not a rate limit (429).
@@ -638,7 +651,7 @@ impl ProxyError {
 			ProxyError::MCP(mcp::Error::OpenAPI(_)) => StatusCode::INTERNAL_SERVER_ERROR,
 			ProxyError::MCP(mcp::Error::NoBackends) => StatusCode::SERVICE_UNAVAILABLE,
 			ProxyError::MCP(mcp::Error::UpstreamError(ref e)) => e.status(),
-			ProxyError::MCP(mcp::Error::SendError(_, _)) => StatusCode::INTERNAL_SERVER_ERROR,
+			ProxyError::MCP(mcp::Error::SendError(..)) => StatusCode::INTERNAL_SERVER_ERROR,
 			ProxyError::MCP(mcp::Error::Unavailable(_, _)) => StatusCode::SERVICE_UNAVAILABLE,
 			// Note: we do not return a 401/403 here, as the obscure that it was rejected due to auth
 			ProxyError::MCP(mcp::Error::Authorization(_, _, _)) => StatusCode::BAD_REQUEST,
@@ -1076,7 +1089,13 @@ mod tests {
 	#[test]
 	fn grpc_status_follows_the_gateway_grpc_mapping() {
 		for (error, code) in [
-			(ProxyError::DnsResolution, Code::Unavailable),
+			(
+				ProxyError::DnsResolution {
+					host: "example.com".into(),
+					reason: anyhow::anyhow!("no such host"),
+				},
+				Code::Unavailable,
+			),
 			(ProxyError::NoHealthyEndpoints, Code::Unavailable),
 			(ProxyError::UpstreamCallTimeout, Code::Unavailable),
 			(ProxyError::NoValidBackends, Code::Unavailable),
@@ -1316,10 +1335,15 @@ mod tests {
 					None,
 				),
 				ProxyError::SubstrateEgressDenied("secret backend detail".into()),
-				ProxyError::MCP(mcp::Error::SendError(None, "secret backend detail".into())),
+				ProxyError::MCP(mcp::Error::SendError(
+					None,
+					"secret backend detail".into(),
+					false,
+				)),
 				ProxyError::MCP(mcp::Error::SendError(
 					Some(RequestId::Number(7)),
 					"secret backend detail".into(),
+					false,
 				)),
 				ProxyError::MCP(mcp::Error::Unavailable(
 					Some(RequestId::Number(7)),

@@ -14,9 +14,12 @@ use super::{
 
 const FLUSH_INTERVAL: Duration = Duration::from_secs(5);
 const SQLITE_SCHEMA: &str = include_str!("sqlite_schema.sql");
-const POSTGRES_SCHEMA: &str = include_str!("postgres_schema.sql");
 const SQLITE_UPSERT: &str = include_str!("sqlite_upsert.sql");
 const POSTGRES_UPSERT: &str = include_str!("postgres_upsert.sql");
+/// Keeps budget migrations independent from other SQLx-managed schemas that may share the database.
+pub(super) const POSTGRES_MIGRATIONS_TABLE: &str = "_agentgateway_budget_migrations";
+/// Bounds how long schema setup waits on the migration lock or table locks before failing.
+const POSTGRES_SCHEMA_LOCK_TIMEOUT: &str = "10s";
 
 impl BudgetPolicy {
 	/// Initializes and migrates the budget tables, prunes expired rows, preloads every persisted
@@ -51,14 +54,9 @@ impl BudgetPolicy {
 					.context("failed to prune expired budget usage")?;
 			},
 			crate::database::DatabasePool::Postgres(pool) => {
-				sqlx::raw_sql(POSTGRES_SCHEMA)
-					.execute(pool)
-					.await
-					.context("failed to initialize budget database")?;
-				sqlx::query("ALTER TABLE budget_usage ADD COLUMN IF NOT EXISTS unit TEXT")
-					.execute(pool)
-					.await
-					.context("failed to migrate budget database schema")?;
+				migrate_postgres(pool).await?;
+				// Pruning is idempotent and safe to run concurrently in postgres, so it runs after the
+				// migration lock is released to keep that critical section short for other starting proxies.
 				sqlx::query("DELETE FROM budget_usage WHERE window_end <= $1")
 					.bind(now.timestamp_millis())
 					.execute(pool)
@@ -255,6 +253,151 @@ impl BudgetPolicy {
 		let persisted = Self::read_persisted(pool).await?;
 		self.reconcile(persisted, updated_at);
 		Ok(())
+	}
+
+	/// Moves usage that older releases stored under the key hash to the key id budget. Each row is
+	/// deleted and, when it matches the configured unit and window length, written again through the
+	/// regular upsert, so it follows the same window rules as any other write.
+	///
+	/// TODO: temporary migration; remove once releases that keyed budgets by key hash are no longer
+	/// supported.
+	pub(super) async fn move_legacy_rows(&self) -> anyhow::Result<()> {
+		let Some(pool) = self.database.get() else {
+			return Ok(());
+		};
+		{
+			let _flush = self.flush_lock.lock().await;
+			let mut moves = self
+				.counters
+				.iter()
+				.filter_map(|counter| {
+					let legacy_id = counter.definition.as_ref()?.legacy_id.clone()?;
+					let rolling = i64::try_from(counter.rolling.as_millis()).ok()?;
+					Some((legacy_id, counter.key().clone(), counter.unit?, rolling))
+				})
+				.collect::<Vec<_>>();
+			// Only rows that were loaded. A configured budget under the key hash belongs to a key without
+			// an id, so it is not legacy.
+			moves.retain(|(legacy_id, ..)| {
+				self
+					.counters
+					.get(legacy_id)
+					.is_some_and(|counter| counter.definition.is_none())
+			});
+			if moves.is_empty() {
+				return Ok(());
+			}
+			// Proxies moving the same rows concurrently lock them in the same order.
+			moves.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+			match pool {
+				crate::database::DatabasePool::Sqlite(pool) => {
+					let mut transaction = pool.begin().await?;
+					for (legacy_id, budget_id, unit, rolling) in &moves {
+						let row = sqlx::query_as::<_, (i64, i64, Option<String>, i64, i64)>(
+							"DELETE FROM budget_usage WHERE budget_id = ? \
+							RETURNING window_start, window_end, unit, used_amount, updated_at",
+						)
+						.bind(legacy_id)
+						.fetch_optional(&mut *transaction)
+						.await?;
+						let Some((window_start, window_end, row_unit, used_amount, updated_at)) = row else {
+							continue;
+						};
+						if row_unit.as_deref() != Some(unit.as_str()) || window_end - window_start != *rolling {
+							continue;
+						}
+						sqlx::query(SQLITE_UPSERT)
+							.bind(budget_id)
+							.bind(window_start)
+							.bind(window_end)
+							.bind(unit.as_str())
+							.bind(used_amount)
+							.bind(updated_at)
+							.execute(&mut *transaction)
+							.await?;
+					}
+					transaction.commit().await?;
+				},
+				crate::database::DatabasePool::Postgres(pool) => {
+					let mut transaction = pool.begin().await?;
+					for (legacy_id, budget_id, unit, rolling) in &moves {
+						let row = sqlx::query_as::<_, (i64, i64, Option<String>, i64, i64)>(
+							"DELETE FROM budget_usage WHERE budget_id = $1 \
+							RETURNING window_start, window_end, unit, used_amount, updated_at",
+						)
+						.bind(legacy_id)
+						.fetch_optional(&mut *transaction)
+						.await?;
+						let Some((window_start, window_end, row_unit, used_amount, updated_at)) = row else {
+							continue;
+						};
+						if row_unit.as_deref() != Some(unit.as_str()) || window_end - window_start != *rolling {
+							continue;
+						}
+						sqlx::query(POSTGRES_UPSERT)
+							.bind(budget_id)
+							.bind(window_start)
+							.bind(window_end)
+							.bind(unit.as_str())
+							.bind(used_amount)
+							.bind(updated_at)
+							.execute(&mut *transaction)
+							.await?;
+					}
+					transaction.commit().await?;
+				},
+			}
+			// Drop the loaded copies of the moved rows; the flush loads the merged totals.
+			for (legacy_id, ..) in &moves {
+				self.counters.remove_if(legacy_id, |_, counter| {
+					counter.definition.is_none() && counter.pending.is_zero()
+				});
+			}
+		}
+		self.flush().await
+	}
+}
+
+/// Runs the budget migrations. The migrator serializes concurrent proxies with an advisory lock
+/// and skips migrations already applied, so restarts do not take table locks.
+async fn migrate_postgres(pool: &sqlx::PgPool) -> anyhow::Result<()> {
+	let started = std::time::Instant::now();
+	tracing::info!(
+		target: "budget",
+		lock_timeout = POSTGRES_SCHEMA_LOCK_TIMEOUT,
+		"initializing budget database schema"
+	);
+
+	// Use one connection for all migration work, then close it so the session-scoped
+	// lock_timeout and any advisory lock left behind after an error cannot leak into the pool.
+	let mut connection = pool
+		.acquire()
+		.await
+		.context("failed to acquire connection for budget database migration")?;
+	connection.close_on_drop();
+	sqlx::query("SELECT set_config('lock_timeout', $1, false)")
+		.bind(POSTGRES_SCHEMA_LOCK_TIMEOUT)
+		.execute(&mut *connection)
+		.await
+		.context("failed to configure budget database migration lock timeout")?;
+
+	let mut migrator = sqlx_macros::migrate!("./src/http/budget/postgres_migrations");
+	// Keep budget migrations independent from any other SQLx-managed schema that
+	// may share this database.
+	migrator.dangerous_set_table_name(POSTGRES_MIGRATIONS_TABLE);
+	let result = migrator.run(&mut *connection).await;
+	if let Err(err) = connection.close().await {
+		tracing::warn!(target: "budget", ?err, "failed to close budget database migration connection");
+	}
+	match result {
+		Ok(()) => {
+			tracing::info!(target: "budget", elapsed = ?started.elapsed(), "budget database schema is ready");
+			Ok(())
+		},
+		Err(err) => {
+			tracing::error!(target: "budget", ?err, elapsed = ?started.elapsed(), "failed to migrate budget database schema");
+			Err(err).context("failed to migrate budget database schema")
+		},
 	}
 }
 

@@ -65,12 +65,19 @@ jobs:
       run: |
         npx -y gron@4.4.0 < "$RUNNER_TEMP/model-catalog-old.json" > "$RUNNER_TEMP/model-catalog-old.gron"
         npx -y gron@4.4.0 < "$RUNNER_TEMP/model-catalog-new.json" > "$RUNNER_TEMP/model-catalog-new.gron"
+        patch="$RUNNER_TEMP/model-catalog.diff"
+        diff -u --label a/catalog/model-catalog.json --label b/catalog/model-catalog.json \
+          "$RUNNER_TEMP/model-catalog-old.gron" "$RUNNER_TEMP/model-catalog-new.gron" > "$patch" || [ "$?" -eq 1 ]
+        # Leave room in the PR body for the summary, preview notice, and code fences.
+        limit=64000
         {
           echo 'Automated refresh of the checked-in model catalog from models.dev.'
           echo
+          if [ "$(wc -c < "$patch")" -gt "$limit" ]; then
+            printf '%s\n\n' 'Diff preview. See **Files changed** for the complete catalog changes.'
+          fi
           echo '```diff'
-          diff -u --label a/catalog/model-catalog.json --label b/catalog/model-catalog.json \
-            "$RUNNER_TEMP/model-catalog-old.gron" "$RUNNER_TEMP/model-catalog-new.gron" || [ "$?" -eq 1 ]
+          LC_ALL=C awk -v limit="$limit" '{ bytes += length($0) + 1 } bytes > limit { exit } { print }' "$patch"
           echo '```'
         } > "$RUNNER_TEMP/model-catalog-pr.md"
 

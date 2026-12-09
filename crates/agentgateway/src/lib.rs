@@ -178,6 +178,9 @@ pub struct RawConfig {
 	database: Option<database::DatabaseConfig>,
 	/// Controls whether UI-managed configuration is written to the config file or a DB overlay.
 	storage: Option<RawStorageConfig>,
+	/// Restricts which resource files configuration API validation and xDS backend TLS may use.
+	/// The longest matching prefix wins. A tie goes to `deny`.
+	file_access: Option<resource_manager::FileAccess>,
 
 	/// Address of the Certificate Authority used to issue SPIFFE certificates.
 	ca_address: Option<String>,
@@ -201,6 +204,9 @@ pub struct RawConfig {
 	additional_trust_domains: Option<String>,
 	/// When true, skip SPIFFE trust-domain verification on inbound HBONE connections.
 	skip_validate_trust_domain: Option<bool>,
+	/// Elliptic curve for generated keys: the Certificate Authority CSR and dynamic CA leaf
+	/// certificates. Defaults to P384.
+	ecc_curve: Option<crate::control::caclient::EccCurve>,
 	/// Kubernetes service account for this gateway, used in its SPIFFE identity.
 	service_account: Option<String>,
 	/// Identifier for the cluster this gateway runs in. Defaults to "Kubernetes".
@@ -330,6 +336,9 @@ pub struct BackendConfig {
 	/// gateway.
 	#[serde(default)]
 	allow_dynamic_loopback: bool,
+	#[serde(skip)]
+	#[cfg_attr(feature = "schema", schemars(skip))]
+	dynamic_backend_blocked_cidrs: Vec<ipnet::IpNet>,
 }
 
 #[apply(schema!)]
@@ -361,6 +370,7 @@ pub struct DynamicCaCertCacheConfig {
 	#[serde(with = "serde_dur")]
 	pub ttl: Duration,
 	pub capacity: usize,
+	pub ecc_curve: control::caclient::EccCurve,
 }
 
 impl Default for DynamicCaCertCacheConfig {
@@ -368,6 +378,7 @@ impl Default for DynamicCaCertCacheConfig {
 		Self {
 			ttl: Duration::from_secs(300),
 			capacity: 256,
+			ecc_curve: Default::default(),
 		}
 	}
 }
@@ -382,6 +393,7 @@ impl Default for BackendConfig {
 			h2_keepalive_interval: Duration::ZERO,
 			h2_keepalive_timeout: defaults::h2_keepalive_timeout(),
 			allow_dynamic_loopback: false,
+			dynamic_backend_blocked_cidrs: defaults::dynamic_backend_blocked_cidrs(),
 		}
 	}
 }
@@ -400,9 +412,21 @@ mod defaults {
 	pub fn h2_keepalive_timeout() -> Duration {
 		Duration::from_secs(5)
 	}
-
-	pub fn max_buffer_size() -> usize {
-		2_097_152
+	pub fn dynamic_backend_blocked_cidrs() -> Vec<ipnet::IpNet> {
+		[
+			"0.0.0.0/8",
+			"127.0.0.0/8",
+			"169.254.0.0/16",
+			"::/128",
+			"::1/128",
+			"fe80::/10",
+			"fd20:ce::254/128",
+			"fd00:ec2::254/128",
+			"fd00:ec2::23/128",
+		]
+		.into_iter()
+		.map(|cidr| cidr.parse().expect("default CIDR is valid"))
+		.collect()
 	}
 
 	/// Semi-trusted, controller-configured gRPC services that return body mutations do not impose
@@ -589,7 +613,8 @@ pub struct RawMetrics {
 	/// Metric names to exclude from collection.
 	#[serde(default)]
 	remove: Vec<String>,
-	/// Custom fields to add to all metrics.
+	/// Custom fields to add to all metrics. Values are not bounded; each distinct value creates a
+	/// new time series.
 	fields: Option<RawMetricFields>,
 }
 
@@ -770,6 +795,7 @@ pub struct Config {
 	pub logging: crate::telemetry::log::Config,
 	pub database: Option<database::DatabaseConfig>,
 	pub storage: StorageConfig,
+	pub file_access: resource_manager::FileAccess,
 	#[serde_as(as = "Vec<serde_with::DisplayFromStr>")]
 	pub sensitive_headers: Vec<::http::HeaderName>,
 

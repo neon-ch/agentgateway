@@ -1,3 +1,4 @@
+import { Checkbox, Input } from 'antd';
 import type { Dispatch, SetStateAction } from 'react';
 
 import type { ProviderFormatConfig } from '@/gateway-config';
@@ -15,7 +16,14 @@ const formats: ProviderFormat[] = [
 	'realtime',
 	'rerank',
 	'decisions',
-	'systemOne'
+	'systemOne',
+	'transcription',
+	'speech',
+	'audioTranslation',
+	'imageGeneration',
+	'imageEdit',
+	'imageVariation',
+	'ocr'
 ];
 
 const formatLabels: Record<ProviderFormat, string> = {
@@ -29,7 +37,14 @@ const formatLabels: Record<ProviderFormat, string> = {
 	realtime: 'Realtime (/realtime)',
 	rerank: 'Rerank (/rerank)',
 	decisions: 'Decisions (/decisions)',
-	systemOne: 'System One (/systemone)'
+	systemOne: 'System One (/systemone)',
+	transcription: 'Transcription (/audio/transcriptions)',
+	speech: 'Speech (/audio/speech)',
+	audioTranslation: 'Audio translation (/audio/translations)',
+	imageGeneration: 'Image generation (/images/generations)',
+	imageEdit: 'Image edit (/images/edits)',
+	imageVariation: 'Image variation (/images/variations)',
+	ocr: 'OCR (/ocr)'
 };
 
 export function CustomFormats(props: {
@@ -79,16 +94,14 @@ export function CustomFormats(props: {
 				);
 				return (
 					<div className="format-row" key={type}>
-						<label className={selected ? 'format-toggle selected' : 'format-toggle'}>
-							<input
-								type="checkbox"
-								checked={Boolean(selected)}
-								onChange={event => toggle(type, event.target.checked)}
-							/>
-							<span className="format-toggle-box" aria-hidden="true" />
-							<span>{formatLabels[type]}</span>
-						</label>
-						<input
+						<Checkbox
+							className={selected ? 'format-toggle selected' : 'format-toggle'}
+							checked={Boolean(selected)}
+							onChange={event => toggle(type, event.target.checked)}
+						>
+							{formatLabels[type]}
+						</Checkbox>
+						<Input
 							aria-label={`${formatLabels[type]} path override`}
 							disabled={!selected}
 							value={selected?.path ?? ''}

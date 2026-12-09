@@ -601,10 +601,11 @@ async fn connect_tunnel_terminates_outer_tls() {
 		}))
 		.await;
 		// Authorize the inner request only when the custom header carried on the
-		// (TLS-encrypted) CONNECT survived termination + re-entry.
+		// (TLS-encrypted) CONNECT survived termination + re-entry, and the inner
+		// plaintext request keeps the http scheme despite the outer TLS.
 		t.attach_route_policy(json!({
 			"authorization": {
-				"rules": ["source.connectHeaders[\"x-custom-header\"] == \"custom-value\""],
+				"rules": ["source.connectHeaders[\"x-custom-header\"] == \"custom-value\" && request.scheme == \"http\""],
 			},
 		}))
 		.await;
@@ -1490,6 +1491,7 @@ async fn incoming_connect_uses_backend_tunnel_proxy() {
 
 #[tokio::test]
 async fn incoming_connect_snapshots_request_for_cel_logging() {
+	let test_name = "incoming_connect_snapshots_request_for_cel_logging";
 	let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
 	let target_addr = listener.local_addr().unwrap();
 	let upstream = tokio::spawn(async move {
@@ -1502,6 +1504,7 @@ async fn incoming_connect_snapshots_request_for_cel_logging() {
 			"logging": {
 				"fields": {
 					"add": {
+						"test": format!("'{test_name}'"),
 						"request": "request",
 						"backend": "backend",
 					},
@@ -1535,6 +1538,7 @@ async fn incoming_connect_snapshots_request_for_cel_logging() {
 
 	let log = agent_core::telemetry::testing::eventually_find(&[
 		("scope", "request"),
+		("test", test_name),
 		("endpoint", &target_addr.to_string()),
 	])
 	.await

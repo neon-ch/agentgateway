@@ -310,6 +310,7 @@ message TLSConfig {
     P256 = 2;
     P384 = 3;
     X25519_MLKEM768 = 4;
+    MLKEM1024 = 5;
   }
 
   bytes cert = 1;
@@ -324,6 +325,9 @@ message TLSConfig {
   // If empty, defaults are used.
   repeated KeyExchangeGroup key_exchange_groups = 8;
   CertificateSource certificate_source = 9;
+  // Federated trust domains (beyond the gateway's own) whose inbound client SVIDs are accepted.
+  // The local trust domain is always implicit. Only applicable when certificate_source is SPIFFE.
+  repeated string spiffe_additional_trust_domains = 10;
 }
 
 enum Protocol {
@@ -862,6 +866,8 @@ message FrontendPolicySpec {
       optional string filter = 5;
       // Fields applied to OTLP logs. If unset, inherits Logging.fields.
       Fields fields = 6;
+      // Batching and queueing of exported logs.
+      OtlpExport export = 7;
 
       enum Protocol {
         HTTP = 0;
@@ -874,6 +880,28 @@ message FrontendPolicySpec {
 
     // Default stdout access log fields. Unspecified keeps the human-oriented legacy fields.
     Preset preset = 4;
+  }
+
+  // Batching and queueing of OTLP exports. Unset fields use the defaults.
+  message OtlpExport {
+    message Batch {
+      // Maximum number of records in one export request.
+      optional uint32 max_records = 1;
+      // Maximum encoded size of one export request. A single larger record is sent alone.
+      optional uint64 max_bytes = 2;
+      // Maximum time a record waits before a partial batch is sent.
+      google.protobuf.Duration interval = 3;
+    }
+    message Queue {
+      // Maximum number of records waiting or being exported.
+      optional uint32 max_records = 1;
+      // Maximum encoded size of records waiting or being exported.
+      optional uint64 max_bytes = 2;
+    }
+    Batch batch = 1;
+    Queue queue = 2;
+    // Maximum number of export requests in flight.
+    optional uint32 concurrency = 3;
   }
 
   message Tracing {
@@ -920,6 +948,9 @@ message FrontendPolicySpec {
 
     // CEL expression to filter exported spans with keep semantics. If unset, all sampled spans are exported.
     optional string filter = 9;
+
+    // Batching and queueing of exported spans.
+    OtlpExport export = 12;
 
     enum Protocol {
       HTTP = 0;
@@ -1023,6 +1054,17 @@ message TrafficPolicySpec {
     FailureMode failure_mode = 4;
     // Inline backend policies (e.g. TLS, auth) for the remote rate limit backend.
     repeated BackendPolicySpec inline_policies = 5;
+  }
+  // ConcurrencyLimit bounds the number of in-flight requests per key on each proxy instance.
+  message ConcurrencyLimit {
+    message Rule {
+      // Maximum number of in-flight requests allowed per key.
+      uint32 limit = 1;
+      // CEL expression selecting the counter. Requests without a key, or whose key is empty or
+      // cannot be evaluated, share one counter.
+      optional string key = 2;
+    }
+    repeated Rule rules = 1;
   }
   message LocalRateLimit {
     enum Type {
@@ -1340,6 +1382,7 @@ message TrafficPolicySpec {
     Buffer buffer = 22;
     Delay delay = 23;
     Compression compression = 24;
+    ConcurrencyLimit concurrency_limit = 26;
   }
 }
 
@@ -1409,6 +1452,7 @@ message BackendPolicySpec {
       // REJECT (default) enforces the webhook's verdict; AUDIT records it
       // without blocking or masking.
       RejectAuditAction action = 5;
+      repeated BackendPolicySpec inline_policies = 6;
     }
 
     message Moderation {
@@ -1467,20 +1511,43 @@ message BackendPolicySpec {
     }
 
     message AzureContentSafety {
+      // Analyze Text API settings (harm categories and blocklists).
+      message AnalyzeText {
+        // Severity threshold (0-6). Content at or above this level is blocked. Default: 2.
+        optional int32 severity_threshold = 1;
+
+        // API version to use (default: "2024-09-01")
+        optional string api_version = 2;
+
+        // Blocklist names to check against
+        repeated string blocklist_names = 3;
+
+        // When true, further analysis stops if a blocklist is hit
+        optional bool halt_on_blocklist_hit = 4;
+
+        // Per-category severity thresholds (0-6). Only listed categories are
+        // checked; omitted categories are never blocked. Mutually exclusive
+        // with severity_threshold.
+        message CategoryThresholds {
+          optional int32 hate = 1;
+          optional int32 self_harm = 2;
+          optional int32 sexual = 3;
+          optional int32 violence = 4;
+        }
+        CategoryThresholds category_thresholds = 5;
+      }
+
+      // Detect Text Jailbreak API settings. Only applied to request guards.
+      message DetectJailbreak {
+        // API version to use (default: "2024-02-15-preview")
+        optional string api_version = 1;
+      }
+
       // The Azure Content Safety endpoint URL (e.g., "https://<resource-name>.cognitiveservices.azure.com")
       string endpoint = 1;
 
-      // Severity threshold (0-6). Content at or above this level is blocked. Default: 2.
-      optional int32 severity_threshold = 2;
-
-      // API version to use (default: "2024-09-01")
-      optional string api_version = 3;
-
-      // Blocklist names to check against
-      repeated string blocklist_names = 4;
-
-      // When true, further analysis stops if a blocklist is hit
-      optional bool halt_on_blocklist_hit = 5;
+      reserved 2, 3, 4, 5;
+      reserved "severity_threshold", "api_version", "blocklist_names", "halt_on_blocklist_hit";
 
       repeated BackendPolicySpec inline_policies = 6;
 
@@ -1490,6 +1557,15 @@ message BackendPolicySpec {
       // REJECT (default) rejects flagged content; AUDIT records the would-be
       // rejection without blocking.
       RejectAuditAction action = 8;
+
+      // When set, content is checked with the Analyze Text API.
+      AnalyzeText analyze_text = 9;
+
+      // When set, request content is checked with the Detect Text Jailbreak API.
+      DetectJailbreak detect_jailbreak = 10;
+
+      // Behavior on provider errors. Defaults to FAIL_CLOSED.
+      Webhook.FailureMode failure_mode = 11;
     }
 
     // Response sent when rejecting a request
@@ -1713,8 +1789,10 @@ message BackendPolicySpec {
     VerificationMode verification = 4;
     // If set, override the SNI explicitly. Otherwise, it is auto-derived.
     optional string hostname = 5;
-    // If set, the request must come from one of these hostnames. Otherwise, the destination
-    // is used.
+    // If set, the backend certificate must match one of these names. Otherwise, the destination
+    // is used. With SPIFFE, DNS names and SPIFFE IDs are accepted, but only SPIFFE IDs select
+    // additional trust domains' Workload API bundles. An empty list accepts only the gateway's
+    // local trust domain.
     repeated string verify_subject_alt_names = 6;
     // Unset: use defaults (h2,http/1.1)
     // Set but empty: send none
@@ -1724,6 +1802,12 @@ message BackendPolicySpec {
     // If empty, defaults are used.
     repeated TLSConfig.KeyExchangeGroup key_exchange_groups = 8;
     CertificateSource certificate_source = 9;
+    // Local file paths to read the client cert, key and root from, watched and reloaded on change.
+    optional string cert_path = 10;
+    optional string key_path = 11;
+    optional string root_path = 12;
+    reserved 13;
+    reserved "spiffe_additional_trust_domains";
   }
   message BackendHTTP {
     enum HttpVersion {
@@ -1900,6 +1984,8 @@ message BackendPolicySpec {
     TrafficPolicySpec.RBAC authorization = 19;
     SessionAffinity session_affinity = 20;
     UrlRewrite url_rewrite = 21;
+    // Retries for policy callouts. Ignored on the main request path.
+    Retry retry = 22;
   }
 }
 
@@ -2011,6 +2097,13 @@ message AIBackend {
     RERANK = 7;
     DECISIONS = 8;
     SYSTEM_ONE = 9;
+    TRANSCRIPTION = 10;
+    SPEECH = 11;
+    AUDIO_TRANSLATION = 12;
+    IMAGE_GENERATION = 13;
+    IMAGE_EDIT = 14;
+    IMAGE_VARIATION = 15;
+    OCR = 16;
   }
   message ProviderFormatConfig {
     ProviderFormat format = 1;
@@ -2044,6 +2137,7 @@ message AIBackend {
     PROVIDER_PRESET_PERPLEXITY = 15;
     PROVIDER_PRESET_TYPESAFE = 16;
     PROVIDER_PRESET_NEBIUS = 17;
+    PROVIDER_PRESET_COREWEAVE = 18;
   }
 
   message Provider {
@@ -2134,6 +2228,15 @@ message MCPTarget {
   Protocol protocol = 4;
   // CEL expression; when it evaluates to false, the target is excluded from the request.
   optional string condition = 5;
+  optional MCPListCache list_cache = 6;
+}
+
+// Caching for list pages that the server does not mark as cacheable for everyone.
+message MCPListCache {
+  google.protobuf.Duration ttl = 1;
+  // CEL expression identifying who may share a cached page. Use a constant string such as
+  // "'all'" to share across all requests.
+  string key = 2;
 }
 
 message BackendReference {
@@ -2367,15 +2470,20 @@ message ModelRoute {
         // This is not a ModelRoute resource key. The data plane rewrites the
         // incoming request model to this value, then resolves it against the
         // concrete ModelRoute.match.model values/patterns in the same listener's model
-        // table. For Kubernetes AgentgatewayModel ModelTargetReference, the
-        // control plane sets this to target.model when specified; otherwise it
-        // uses the referenced model's effective match.model, defaulting to the
-        // referenced resource name when match.model is omitted.
+        // table, restricted to the route named by route when set. For Kubernetes
+        // AgentgatewayModel ModelTargetReference, the control plane sets this to
+        // target.model when specified; otherwise it uses the referenced model's
+        // effective match.model, defaulting to the referenced resource name when
+        // match.model is omitted.
         string model = 1;
         uint32 weight = 2;
         // The control plane could not resolve this target. If selected, the
         // request fails instead of resolving model against wildcard routes.
         bool invalid = 3;
+        // Key of the concrete ModelRoute serving this target. When set, the
+        // target resolves only to that route, which must also match model, and
+        // never to a virtual model of the same name.
+        optional string route = 4;
       }
       repeated Target targets = 1;
     }
@@ -2392,6 +2500,8 @@ message ModelRoute {
         // The control plane could not resolve this target. If its condition
         // matches, the request fails instead of falling through.
         bool invalid = 3;
+        // Same contract as Weighted.Target.route.
+        optional string route = 4;
       }
       repeated Target targets = 1;
     }
@@ -2425,6 +2535,8 @@ message ModelRoute {
       optional string fallback_model = 7;
       // Reuse callout responses.
       TrafficPolicySpec.ExternalAuth.Cache cache = 8;
+      // Same contract as Weighted.Target.route, for fallback_model.
+      optional string fallback_route = 9;
     }
 
     oneof routing {

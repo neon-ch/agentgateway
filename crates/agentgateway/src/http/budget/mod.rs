@@ -40,17 +40,15 @@ struct BudgetCounter {
 }
 
 impl BudgetCounter {
-	fn configured(api_key: &str, budget: &Budget, now: UnixDate) -> anyhow::Result<Self> {
+	fn configured(definition: &BudgetDefinition, now: UnixDate) -> anyhow::Result<Self> {
+		let budget = &definition.budget;
 		let rolling = budget
 			.window
 			.as_ref()
 			.map_or(UNBOUNDED_WINDOW, |window| window.rolling);
 		let (window_start, window_end) = budget_window(now, rolling)?;
 		Ok(Self {
-			definition: Some(BudgetDefinition {
-				api_key: api_key.to_owned(),
-				budget: budget.clone(),
-			}),
+			definition: Some(definition.clone()),
 			amount: Decimal::ZERO,
 			pending: Decimal::ZERO,
 			unit: Some(budget.limit.unit),
@@ -62,7 +60,8 @@ impl BudgetCounter {
 	}
 
 	/// Attaches the latest definition and resets runtime state if its window or unit changed.
-	fn configure(&mut self, api_key: &str, budget: &Budget, now: UnixDate) -> anyhow::Result<()> {
+	fn configure(&mut self, definition: &BudgetDefinition, now: UnixDate) -> anyhow::Result<()> {
+		let budget = &definition.budget;
 		let rolling = budget
 			.window
 			.as_ref()
@@ -75,10 +74,7 @@ impl BudgetCounter {
 			self.updated_at = now;
 		}
 		self.rolling = rolling;
-		self.definition = Some(BudgetDefinition {
-			api_key: api_key.to_owned(),
-			budget: budget.clone(),
-		});
+		self.definition = Some(definition.clone());
 		Ok(())
 	}
 
@@ -119,6 +115,9 @@ struct PendingBudgetUsage {
 struct BudgetDefinition {
 	api_key: String,
 	budget: Budget,
+	/// Id this budget was stored under by releases that keyed budgets by the key hash; see
+	/// [`BudgetPolicy::move_legacy_rows`].
+	legacy_id: Option<String>,
 }
 
 /// A named budget attached to a standalone API key.
@@ -363,25 +362,26 @@ impl BudgetPolicy {
 	pub(crate) fn apply_registration(&self, registration: BudgetRegistration) -> anyhow::Result<()> {
 		let now = Utc::now();
 		for (budget_id, definition) in &registration.0 {
-			match self.counters.entry(budget_id.clone()) {
-				Entry::Occupied(mut entry) => {
-					entry
-						.get_mut()
-						.configure(&definition.api_key, &definition.budget, now)?
-				},
-				Entry::Vacant(entry) => {
-					entry.insert(BudgetCounter::configured(
-						&definition.api_key,
-						&definition.budget,
-						now,
-					)?);
-				},
-			}
+			self.configure_counter(budget_id, definition, now)?;
 		}
 		for mut counter in self.counters.iter_mut() {
 			if !registration.0.contains_key(counter.key()) {
 				counter.definition = None;
 			}
+		}
+		// TODO: temporary migration from key-hash budget ids.
+		if self.database.get().is_some()
+			&& registration
+				.0
+				.values()
+				.any(|definition| definition.legacy_id.is_some())
+		{
+			let policy = self.clone();
+			tokio::spawn(async move {
+				if let Err(err) = policy.move_legacy_rows().await {
+					tracing::warn!(target: "budget", ?err, "failed to move key-hash budget usage");
+				}
+			});
 		}
 		Ok(())
 	}
@@ -402,32 +402,42 @@ impl BudgetPolicy {
 			!has_budgets || self.database.get().is_some() || database_configured,
 			"API key budgets require config.database to be configured"
 		);
-		for policy in authentication.users.values() {
+		for (key_hash, policy) in authentication.users.iter() {
 			let Some(budgets) = policy.budgets.as_ref() else {
 				continue;
 			};
 			for budget in &budgets.budgets {
 				let budget_id = budget_id(&budgets.api_key_id, budget);
+				let definition = BudgetDefinition {
+					api_key: budgets.api_key.clone(),
+					budget: budget.clone(),
+					// Releases before the key id was used keyed budgets by the key hash.
+					legacy_id: (budgets.api_key_id != key_hash.as_str())
+						.then(|| self::budget_id(key_hash.as_str(), budget)),
+				};
 				if let Some(registration) = &self.registration {
-					BudgetCounter::configured(&budgets.api_key, budget, now)?;
-					registration.insert(
-						budget_id,
-						BudgetDefinition {
-							api_key: budgets.api_key.clone(),
-							budget: budget.clone(),
-						},
-					);
+					BudgetCounter::configured(&definition, now)?;
+					registration.insert(budget_id, definition);
 					continue;
 				}
-				match self.counters.entry(budget_id) {
-					Entry::Occupied(mut entry) => {
-						entry.get_mut().configure(&budgets.api_key, budget, now)?;
-					},
-					Entry::Vacant(entry) => {
-						entry.insert(BudgetCounter::configured(&budgets.api_key, budget, now)?);
-					},
-				}
+				self.configure_counter(&budget_id, &definition, now)?;
 			}
+		}
+		Ok(())
+	}
+
+	/// Attaches a definition to its counter, creating the counter if needed.
+	fn configure_counter(
+		&self,
+		budget_id: &str,
+		definition: &BudgetDefinition,
+		now: UnixDate,
+	) -> anyhow::Result<()> {
+		match self.counters.entry(budget_id.to_owned()) {
+			Entry::Occupied(mut entry) => entry.get_mut().configure(definition, now)?,
+			Entry::Vacant(entry) => {
+				entry.insert(BudgetCounter::configured(definition, now)?);
+			},
 		}
 		Ok(())
 	}
@@ -568,8 +578,20 @@ impl crate::store::RequestPolicyTrait for BudgetPolicy {
 }
 
 #[cfg(test)]
+#[path = "postgres_tests.rs"]
+mod postgres_tests;
+
+#[cfg(test)]
 mod tests {
 	use super::*;
+
+	fn definition(api_key: &str, budget: &Budget) -> BudgetDefinition {
+		BudgetDefinition {
+			api_key: api_key.to_owned(),
+			budget: budget.clone(),
+			legacy_id: None,
+		}
+	}
 
 	#[test]
 	fn budgets_require_a_database() {
@@ -593,6 +615,44 @@ mod tests {
 		assert_eq!(
 			err.to_string(),
 			"API key budgets require config.database to be configured"
+		);
+	}
+
+	#[test]
+	fn budgets_follow_the_key_id_when_the_key_value_changes() {
+		let budget_id_for = |key: &str, metadata: serde_json::Value| {
+			let keys: crate::http::apikey::LocalAPIKeys = serde_json::from_value(serde_json::json!({
+				"keys": [{
+					"key": key,
+					"metadata": metadata,
+					"budgets": [{
+						"name": "daily",
+						"limit": {"unit": "USD", "amount": 10},
+						"onBudgetExceeded": "Block"
+					}]
+				}]
+			}))
+			.unwrap();
+			let authentication = keys.compile().unwrap();
+			let budgets = authentication
+				.users
+				.values()
+				.next()
+				.unwrap()
+				.budgets
+				.clone()
+				.unwrap();
+			budget_id(&budgets.api_key_id, &budgets.budgets[0])
+		};
+		let with_id = serde_json::json!({"name": "team", "agentgateway.dev/id": "key-id"});
+		assert_eq!(
+			budget_id_for("sk-old", with_id.clone()),
+			budget_id_for("sk-new", with_id)
+		);
+		let without_id = serde_json::json!({"name": "team"});
+		assert_ne!(
+			budget_id_for("sk-old", without_id.clone()),
+			budget_id_for("sk-new", without_id)
 		);
 	}
 
@@ -697,7 +757,7 @@ CREATE TABLE budget_usage (
 		let preloaded = Arc::new(BudgetPolicy::default());
 		preloaded.counters.insert(
 			"preloaded".to_string(),
-			BudgetCounter::configured("key", &budget, now).unwrap(),
+			BudgetCounter::configured(&definition("key", &budget), now).unwrap(),
 		);
 		preloaded
 			.initialize(crate::database::DatabasePool::Sqlite(pool.clone()))
@@ -715,11 +775,11 @@ CREATE TABLE budget_usage (
 		assert_eq!(expired, 0);
 		first.counters.insert(
 			"window".to_string(),
-			BudgetCounter::configured("key", &budget, now).unwrap(),
+			BudgetCounter::configured(&definition("key", &budget), now).unwrap(),
 		);
 		second.counters.insert(
 			"window".to_string(),
-			BudgetCounter::configured("key", &budget, now).unwrap(),
+			BudgetCounter::configured(&definition("key", &budget), now).unwrap(),
 		);
 		assert_eq!(
 			first.counters.get("window").unwrap().window_start,
@@ -764,7 +824,8 @@ CREATE TABLE budget_usage (
 			}),
 			on_budget_exceeded: BudgetExceededAction::Block,
 		};
-		let mut expired_residue = BudgetCounter::configured("key", &usd_budget, now).unwrap();
+		let mut expired_residue =
+			BudgetCounter::configured(&definition("key", &usd_budget), now).unwrap();
 		expired_residue.amount = Decimal::new(1, 10);
 		expired_residue.pending = Decimal::new(1, 10);
 		expired_residue.window_start = UnixDate::from_timestamp_millis(0).unwrap();
@@ -781,6 +842,146 @@ CREATE TABLE budget_usage (
 				.pending
 				.is_zero()
 		);
+	}
+
+	#[test]
+	fn duplicate_key_ids_are_rejected_on_budgeted_keys() {
+		let compile = |second_budgets: serde_json::Value| {
+			let keys: crate::http::apikey::LocalAPIKeys = serde_json::from_value(serde_json::json!({
+				"keys": [{
+					"key": "sk-first",
+					"metadata": {"name": "first", "agentgateway.dev/id": "shared"},
+					"budgets": [{
+						"name": "daily",
+						"limit": {"unit": "Tokens", "amount": 10},
+						"onBudgetExceeded": "Block"
+					}]
+				}, {
+					"key": "sk-second",
+					"metadata": {"name": "second", "agentgateway.dev/id": "shared"},
+					"budgets": second_budgets
+				}]
+			}))
+			.unwrap();
+			keys.compile()
+		};
+		let err = compile(serde_json::json!([{
+			"name": "daily",
+			"limit": {"unit": "Tokens", "amount": 10},
+			"onBudgetExceeded": "Block"
+		}]))
+		.err()
+		.unwrap();
+		assert_eq!(
+			err.to_string(),
+			"duplicate agentgateway.dev/id \"shared\" on API keys with budgets"
+		);
+		assert!(compile(serde_json::json!([])).is_ok());
+	}
+
+	/// TODO: temporary migration from key-hash budget ids, see `BudgetPolicy::move_legacy_rows`.
+	#[tokio::test]
+	async fn key_hash_usage_moves_to_the_key_id() {
+		let pool = sqlx::sqlite::SqlitePoolOptions::new()
+			.max_connections(1)
+			.connect("sqlite::memory:")
+			.await
+			.unwrap();
+		let compile = |keys: serde_json::Value| {
+			serde_json::from_value::<crate::http::apikey::LocalAPIKeys>(
+				serde_json::json!({ "keys": keys }),
+			)
+			.unwrap()
+			.compile()
+			.unwrap()
+		};
+		let budget = serde_json::json!([{
+			"name": "lifetime",
+			"limit": {"unit": "Tokens", "amount": 100},
+			"onBudgetExceeded": "Block"
+		}]);
+		let with_ids = compile(serde_json::json!([
+			{"key": "sk-a", "metadata": {"name": "a", "agentgateway.dev/id": "a"}, "budgets": budget},
+			{"key": "sk-b", "metadata": {"name": "b", "agentgateway.dev/id": "b"}, "budgets": budget},
+			{"key": "sk-c", "metadata": {"name": "c", "agentgateway.dev/id": "c"}, "budgets": budget},
+		]));
+		// The same key value as `b`, configured without an id, so the key-hash row is its own.
+		let without_id = compile(serde_json::json!([
+			{"key": "sk-b", "metadata": {"name": "b-by-hash"}, "budgets": budget},
+		]));
+		let ids = |name: &str| {
+			let (key_hash, budgets) = with_ids
+				.users
+				.iter()
+				.find_map(|(key_hash, policy)| {
+					Some((
+						key_hash,
+						policy.budgets.as_ref().filter(|b| b.api_key == name)?,
+					))
+				})
+				.unwrap();
+			(
+				budget_id(&budgets.api_key_id, &budgets.budgets[0]),
+				budget_id(key_hash.as_str(), &budgets.budgets[0]),
+			)
+		};
+		let (a_id, a_hash) = ids("a");
+		let (_, b_hash) = ids("b");
+		let (c_id, c_hash) = ids("c");
+
+		// Usage persisted by a release that keyed budgets by the key hash.
+		Arc::new(BudgetPolicy::default())
+			.initialize(crate::database::DatabasePool::Sqlite(pool.clone()))
+			.await
+			.unwrap();
+		let (window_start, window_end) = budget_window(Utc::now(), UNBOUNDED_WINDOW).unwrap();
+		// `c` was a USD budget before the upgrade, so its key-hash usage no longer counts.
+		for (id, unit, used_amount) in [
+			(&a_hash, "Tokens", 7),
+			(&a_id, "Tokens", 1),
+			(&b_hash, "Tokens", 5),
+			(&c_hash, "USD", 9),
+			(&c_id, "Tokens", 3),
+		] {
+			sqlx::query(
+				"INSERT INTO budget_usage (budget_id, window_start, window_end, unit, used_amount, updated_at) VALUES (?, ?, ?, ?, ?, 0)",
+			)
+			.bind(id)
+			.bind(window_start.timestamp_millis())
+			.bind(window_end.timestamp_millis())
+			.bind(unit)
+			.bind(used_amount)
+			.execute(&pool)
+			.await
+			.unwrap();
+		}
+
+		let policy = Arc::new(BudgetPolicy::default());
+		policy
+			.initialize(crate::database::DatabasePool::Sqlite(pool.clone()))
+			.await
+			.unwrap();
+		policy.register(&with_ids, true).unwrap();
+		policy.register(&without_id, true).unwrap();
+		policy.move_legacy_rows().await.unwrap();
+
+		let rows = sqlx::query_as::<_, (String, i64)>(
+			"SELECT budget_id, used_amount FROM budget_usage ORDER BY budget_id",
+		)
+		.fetch_all(&pool)
+		.await
+		.unwrap();
+		assert_eq!(
+			rows,
+			vec![(a_id.clone(), 8), (c_id.clone(), 3), (b_hash.clone(), 5)]
+		);
+		assert_eq!(policy.counters.get(&a_id).unwrap().amount, Decimal::from(8));
+		assert_eq!(
+			policy.counters.get(&b_hash).unwrap().amount,
+			Decimal::from(5)
+		);
+		assert!(!policy.counters.contains_key(&a_hash));
+		assert!(!policy.counters.contains_key(&c_hash));
 	}
 
 	#[tokio::test]
@@ -843,7 +1044,7 @@ CREATE TABLE budget_usage (
 		{
 			let mut counter = restarted.counters.get_mut(&budget_id).unwrap();
 			counter
-				.configure(&budgets.api_key, &rolling, Utc::now())
+				.configure(&definition(&budgets.api_key, &rolling), Utc::now())
 				.unwrap();
 			assert_eq!(counter.amount, Decimal::ZERO);
 			counter.amount = Decimal::from(3);
@@ -853,6 +1054,136 @@ CREATE TABLE budget_usage (
 		assert_eq!(
 			restarted.counters.get(&budget_id).unwrap().amount,
 			Decimal::from(3)
+		);
+	}
+
+	/// A stored window, a later write for another window, and the row that must remain.
+	pub(super) struct UpsertCase {
+		pub name: &'static str,
+		pub stored: (UnixDate, UnixDate),
+		pub incoming: (UnixDate, UnixDate),
+		pub want: ((UnixDate, UnixDate), i64),
+	}
+
+	pub(super) const UPSERT_STORED_AMOUNT: i64 = 100;
+	pub(super) const UPSERT_INCOMING_AMOUNT: i64 = 7;
+
+	/// Cases shared by the SQLite and Postgres upsert tests.
+	pub(super) fn upsert_cases() -> Vec<UpsertCase> {
+		const HOUR: Duration = Duration::from_secs(60 * 60);
+		// 22:13:20 UTC, so the 1h window is [22:00, 23:00) and the 2h window is [22:00, 24:00).
+		let now = UnixDate::from_timestamp(1_700_000_000, 0).unwrap();
+		let window = |at: UnixDate, rolling: Duration| budget_window(at, rolling).unwrap();
+		let hour = window(now, HOUR);
+		let previous_hour = window(now - HOUR, HOUR);
+		let next_hour = window(now + HOUR, HOUR);
+		let two_hours = window(now, 2 * HOUR);
+		let day = window(now, 24 * HOUR);
+		let lifetime = window(now, UNBOUNDED_WINDOW);
+		let case = |name, stored, incoming, want| UpsertCase {
+			name,
+			stored,
+			incoming,
+			want,
+		};
+		let kept = |stored| (stored, UPSERT_STORED_AMOUNT);
+		let replaced = |incoming| (incoming, UPSERT_INCOMING_AMOUNT);
+		vec![
+			case(
+				"same window adds usage",
+				hour,
+				hour,
+				(hour, UPSERT_STORED_AMOUNT + UPSERT_INCOMING_AMOUNT),
+			),
+			case("next window replaces", hour, next_hour, replaced(next_hour)),
+			case(
+				"previous window is ignored",
+				hour,
+				previous_hour,
+				kept(hour),
+			),
+			// The budget went from 1h to 2h windows, then a flush for the last 1h window landed late.
+			case(
+				"previous window of another length is ignored",
+				two_hours,
+				previous_hour,
+				kept(two_hours),
+			),
+			case("shorter window replaces", day, hour, replaced(hour)),
+			case("longer window replaces", hour, day, replaced(day)),
+			case(
+				"lifetime to rolling replaces",
+				lifetime,
+				hour,
+				replaced(hour),
+			),
+			case(
+				"rolling to lifetime replaces",
+				hour,
+				lifetime,
+				replaced(lifetime),
+			),
+		]
+	}
+
+	/// Runs every [`upsert_cases`] case on `$pool`: writes the stored row, then the incoming one, both
+	/// through the `$upsert` file, and checks the row `$select` reads back. This is a macro because
+	/// sqlx queries are typed per database.
+	macro_rules! assert_upsert_cases {
+		($pool:expr, $upsert:literal, $select:literal) => {{
+			use $crate::http::budget::tests::{
+				UPSERT_INCOMING_AMOUNT, UPSERT_STORED_AMOUNT, upsert_cases,
+			};
+			let pool = $pool;
+			for case in upsert_cases() {
+				for (window, amount) in [
+					(case.stored, UPSERT_STORED_AMOUNT),
+					(case.incoming, UPSERT_INCOMING_AMOUNT),
+				] {
+					sqlx::query(include_str!($upsert))
+						.bind(case.name)
+						.bind(window.0.timestamp_millis())
+						.bind(window.1.timestamp_millis())
+						.bind($crate::http::budget::BudgetLimitUnit::Tokens.as_str())
+						.bind(amount)
+						.bind(0_i64)
+						.execute(pool)
+						.await
+						.unwrap();
+				}
+				let row: (i64, i64, i64) = sqlx::query_as($select)
+					.bind(case.name)
+					.fetch_one(pool)
+					.await
+					.unwrap();
+				let ((start, end), amount) = case.want;
+				assert_eq!(
+					row,
+					(start.timestamp_millis(), end.timestamp_millis(), amount),
+					"{}",
+					case.name
+				);
+			}
+		}};
+	}
+	pub(super) use assert_upsert_cases;
+
+	#[tokio::test]
+	async fn sqlite_upsert_ignores_stale_windows_and_accepts_reconfigured_ones() {
+		let pool = sqlx::sqlite::SqlitePoolOptions::new()
+			.max_connections(1)
+			.connect("sqlite::memory:")
+			.await
+			.unwrap();
+		Arc::new(BudgetPolicy::default())
+			.initialize(crate::database::DatabasePool::Sqlite(pool.clone()))
+			.await
+			.unwrap();
+
+		assert_upsert_cases!(
+			&pool,
+			"sqlite_upsert.sql",
+			"SELECT window_start, window_end, used_amount FROM budget_usage WHERE budget_id = ?"
 		);
 	}
 }

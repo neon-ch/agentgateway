@@ -91,18 +91,17 @@ pub(crate) enum RequestProtocol {
 	AI,
 }
 
-fn classify_request_protocol(req: &Request, backend: &Backend) -> RequestProtocol {
+fn classify_request_protocol(req: &mut Request, backend: &Backend) -> RequestProtocol {
 	match backend {
-		// Only JSON-RPC traffic is handled as MCP; transport and discovery endpoints
-		// continue through the ordinary HTTP path.
-		Backend::MCP(_, _)
-			if req.method() == ::http::Method::POST
-				&& req.uri().path() != "/sse"
-				&& !mcp::auth::is_well_known_endpoint(req.uri().path())
-				&& !req.uri().path().ends_with("client-registration")
-				&& !crate::http::is_grpc_request(req) =>
-		{
-			RequestProtocol::Mcp
+		Backend::MCP(_, _) => {
+			if mcp::auth::is_well_known_endpoint(req.uri().path()) {
+				req.extensions_mut().insert(mcp::auth::ReservedOAuthPath);
+				RequestProtocol::Http
+			} else if req.method() == ::http::Method::POST && !crate::http::is_grpc_request(req) {
+				RequestProtocol::Mcp
+			} else {
+				RequestProtocol::Http
+			}
 		},
 		Backend::AI(_, _) | Backend::LLMRouter(_, _) => RequestProtocol::AI,
 		_ => RequestProtocol::Http,
@@ -322,17 +321,10 @@ async fn apply_request_policies(
 	rp.response_compressor =
 		compression.and_then(|c| Some(c.response.as_ref()?.compress.as_ref()?.for_request(req)));
 
-	let mut route_retry = pol.retry.select("retry", req);
-	// Evaluate the retry precondition (if any) against the request before it is consumed.
-	if let Some(retry) = route_retry.as_ref()
-		&& let Some(pre) = retry.precondition.as_ref()
-	{
-		let exec = cel::Executor::new_request(req);
-		if !exec.eval_bool(pre.as_ref()) {
-			debug!("retry precondition not met, disabling retries");
-			route_retry = None;
-		}
-	}
+	let route_retry = pol
+		.retry
+		.select("retry", req)
+		.filter(|retry| retry.matches_request(req));
 	l.retry_backoff = route_retry.as_ref().and_then(|r| r.backoff);
 
 	rp.llm_request_policies.local_rate_limit = pol
@@ -343,6 +335,11 @@ async fn apply_request_policies(
 	rp.llm_request_policies.remote_rate_limit = pol
 		.remote_rate_limit
 		.apply_selected("remote rate limit", c, l, req, &mut rp.rate_limit_headers)
+		.await?;
+
+	pol
+		.concurrency_limit
+		.apply_without_response("concurrency limit", c, l, req, rp.headers())
 		.await?;
 
 	rp.buffer = pol.buffer.apply("buffer", c, l, req, rp.headers()).await?;
@@ -683,6 +680,11 @@ async fn apply_llm_request_policies(
 	})
 }
 
+/// Marks a request received on a listener that terminated HTTPS. Outer TLS (CONNECT, HBONE) carried
+/// onto an inner plaintext connection does not count.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct HttpsListener;
+
 #[derive(Clone)]
 pub struct HTTPProxy {
 	pub(super) bind_name: BindKey,
@@ -734,6 +736,13 @@ where
 }
 
 impl HTTPProxy {
+	fn is_https(&self) -> bool {
+		self
+			.selected_listener
+			.as_ref()
+			.is_some_and(|l| l.protocol.is_https())
+	}
+
 	pub async fn proxy(&self, connection: Arc<Extension>, mut req: Request) -> Response {
 		let start = agent_core::Timestamp::now();
 
@@ -744,18 +753,16 @@ impl HTTPProxy {
 			.expect("tcp connection must be set")
 			.clone();
 		connection.copy::<TLSConnectionInfo>(req.extensions_mut());
+		let is_https = self.is_https();
+		if is_https {
+			req.extensions_mut().insert(HttpsListener);
+		}
 		if connection
 			.copy::<ActorIdentity>(req.extensions_mut())
 			.is_some()
 		{
 			// Outer CONNECT TLS authenticates the actor but does not make inner HTTP HTTPS.
-			let protocol = if matches!(
-				self
-					.selected_listener
-					.as_ref()
-					.map(|listener| &listener.protocol),
-				Some(ListenerProtocol::HTTPS(_))
-			) {
+			let protocol = if is_https {
 				EgressRequestProtocol::Https
 			} else {
 				EgressRequestProtocol::Http
@@ -837,13 +844,11 @@ impl HTTPProxy {
 		}
 	}
 
-	#[allow(clippy::result_large_err)]
-	async fn proxy_internal(
+	fn prepare_request(
 		&self,
-		mut req: Request,
+		req: &mut Request,
 		log: &mut RequestLog,
-		response_policies: &mut ResponsePolicies,
-	) -> Result<Response, SnapshottedProxyError> {
+	) -> Result<BindSnapshot, ProxyError> {
 		log.tls_info = req.extensions().get::<TLSConnectionInfo>().cloned();
 		log.backend_protocol = Some(cel::BackendProtocol::http);
 		if let Some(actor) = req.extensions().get::<ActorIdentity>() {
@@ -851,24 +856,41 @@ impl HTTPProxy {
 			log.ate_actor_uid = actor.actor_uid.clone();
 			log.ate_atespace = Some(actor.atespace.clone());
 		}
-		let selected_listener = self.selected_listener.clone();
-		let inputs = self.inputs.clone();
-		let bind_name = self.bind_name.clone();
+		let bind_name = &self.bind_name;
 		debug!(bind=%bind_name, "route for bind");
 
-		let Some(bind) = inputs.stores.read_binds().bind(&bind_name) else {
-			return Err(ProxyError::BindNotFound).snapshot_on_err(log, &mut req);
-		};
+		let bind = self
+			.inputs
+			.stores
+			.read_binds()
+			.bind(bind_name)
+			.ok_or(ProxyError::BindNotFound)?;
 		log.bind_name = Some(bind_name.clone());
-		cel::ProxyContext::mutate(&mut req, |ctx| {
+		cel::ProxyContext::mutate(req, |ctx| {
 			ctx.bind = Some(bind_name.clone());
 		});
 
-		crate::http::mark_sensitive_headers(&mut req, &self.inputs.cfg.sensitive_headers);
-		normalize_uri(log.tls_info.as_ref(), &mut req)
-			.map_err(ProxyError::Processing)
+		crate::http::mark_sensitive_headers(req, &self.inputs.cfg.sensitive_headers);
+		normalize_uri(self.is_https(), req)?;
+		let original_url = http::filters::OriginalUrl(req.uri().clone());
+		req.extensions_mut().insert(original_url);
+		set_destination_hostname(req);
+		Ok(bind)
+	}
+
+	#[allow(clippy::result_large_err)]
+	async fn proxy_internal(
+		&self,
+		mut req: Request,
+		log: &mut RequestLog,
+		response_policies: &mut ResponsePolicies,
+	) -> Result<Response, SnapshottedProxyError> {
+		let bind = self
+			.prepare_request(&mut req, log)
 			.snapshot_on_err(log, &mut req)?;
-		set_destination_hostname(&mut req);
+		let selected_listener = self.selected_listener.clone();
+		let inputs = self.inputs.clone();
+		let bind_name = self.bind_name.clone();
 		let connect_upgrade = if req.method() == ::http::Method::CONNECT {
 			req.extensions_mut().remove::<OnUpgrade>()
 		} else {
@@ -1064,7 +1086,7 @@ impl HTTPProxy {
 			.as_ref()
 			.ok()
 			.and_then(Option::as_ref)
-			.map(|backend| classify_request_protocol(&req, &backend.backend.backend))
+			.map(|backend| classify_request_protocol(&mut req, &backend.backend.backend))
 			.unwrap_or(RequestProtocol::Http);
 		if request_protocol == RequestProtocol::AI {
 			req
@@ -1407,6 +1429,7 @@ impl HTTPProxy {
 				.get::<WaypointService>()
 				.is_some()
 				.then_some(HboneSourceRole::Waypoint),
+			None,
 		)
 		.await?;
 		let upstream = self
@@ -1420,6 +1443,7 @@ impl HTTPProxy {
 					max_connection_duration: None,
 					backend: Some(selected_backend.backend.backend.name()),
 				},
+				matches!(&selected_backend.backend.backend, Backend::Dynamic(_, _)),
 			)
 			.await?;
 		let mut resp = ::http::Response::builder()
@@ -1615,7 +1639,7 @@ impl HTTPProxy {
 				.extensions_mut()
 				.insert(BackendRequestTimeout(backend_timeout));
 		}
-		let upgrade_req_headers = req.headers().clone();
+		let upgrade_req_headers = req_upgrade.is_some().then(|| req.headers().clone());
 		let mut req_opt = Some(req);
 		let timeout = response_policies
 			.timeout
@@ -1684,10 +1708,13 @@ impl HTTPProxy {
 				.and_then(|p| p.prompt_guard.clone())
 				.filter(|g| g.streaming.is_enabled())
 			{
+				let policy_client = self
+					.policy_client()
+					.with_parent_extensions(resp.extensions());
 				resp.extensions_mut().insert(RealtimeGuardContext {
 					prompt_guard,
-					policy_client: self.policy_client(),
-					req_headers: upgrade_req_headers,
+					policy_client,
+					req_headers: upgrade_req_headers.unwrap_or_default(),
 					request_snapshot: log.request_snapshot.clone(),
 				});
 			}
@@ -1730,6 +1757,7 @@ async fn handle_upgrade(
 		upgrade_type,
 		upgrade,
 	} = req_upgrade_type;
+	let buffer_limit = http::response_buffer_limit(&resp);
 	let resp_upgrade_type = get_upgrade_type(resp.headers());
 	// Case insensitive: https://www.rfc-editor.org/rfc/rfc6455.html#section-4.2.1
 	if !resp_upgrade_type
@@ -1767,6 +1795,7 @@ async fn handle_upgrade(
 				parse::websocket::guarded_realtime_proxy(
 					TokioIo::new(req),
 					server,
+					buffer_limit,
 					guard_context.prompt_guard,
 					guard_context.policy_client,
 					llm,
@@ -1777,7 +1806,7 @@ async fn handle_upgrade(
 				.await;
 				return;
 			}
-			let mut server = parse::websocket::parser(server, llm).await;
+			let mut server = parse::websocket::parser(server, llm, buffer_limit).await;
 			let _ = agent_core::copy::copy_bidirectional(
 				&mut TokioIo::new(req),
 				&mut server,
@@ -1904,12 +1933,16 @@ fn resolve_backend_tls(
 	http_version_override: Option<::http::Version>,
 ) -> Result<VersionedBackendTLS, ProxyError> {
 	match &backend_tls.source {
-		BackendTLSSource::Static(per_alpn_config) => Ok(VersionedBackendTLS {
-			hostname_override: backend_tls.hostname_override.clone(),
-			config: per_alpn_config.config_for(http_version_override),
-			expected_identities: None,
-			peer_identity_mode: transport::tls::PeerIdentityMode::Istio,
-		}),
+		BackendTLSSource::Static(per_alpn_config) => {
+			let config = per_alpn_config.config_for(http_version_override);
+			Ok(VersionedBackendTLS {
+				hostname_override: backend_tls.hostname_override.clone(),
+				config,
+				expected_identities: None,
+				peer_identity_mode: transport::tls::PeerIdentityMode::Istio,
+				client_certificate: None,
+			})
+		},
 		BackendTLSSource::Spiffe(spiffe_tls) => {
 			let spiffe = inputs.spiffe.as_ref().ok_or_else(|| {
 				ProxyError::Processing(anyhow!(
@@ -1918,13 +1951,18 @@ fn resolve_backend_tls(
 			})?;
 			let alpns = spiffe_backend_alpns(spiffe_tls, http_version_override);
 			let config = spiffe
-				.client_config(alpns, spiffe_tls.verify_sans.clone())
+				.client_config(
+					alpns,
+					spiffe_tls.verify_sans.clone(),
+					spiffe_tls.trust_domains.clone(),
+				)
 				.map_err(|e| ProxyError::Processing(anyhow!("SPIFFE backend TLS: {e}")))?;
 			Ok(VersionedBackendTLS {
 				hostname_override: backend_tls.hostname_override.clone(),
 				config,
 				expected_identities: None,
 				peer_identity_mode: transport::tls::PeerIdentityMode::Spiffe,
+				client_certificate: None,
 			})
 		},
 		BackendTLSSource::Invalid(err) => Err(ProxyError::Processing(anyhow!(
@@ -2087,7 +2125,41 @@ async fn build_backend_transport(
 	inputs: &ProxyInputs,
 	backend_call: &BackendCall,
 	hbone_source: Option<HboneSourceRole>,
+	client_certificate: Option<&http::backendtls::ClientCertificate>,
 ) -> Result<Transport, ProxyError> {
+	if let Some(certificate) = client_certificate {
+		let tls = backend_call
+			.backend_policies
+			.backend_tls
+			.as_ref()
+			.ok_or_else(|| {
+				ProxyError::SubstrateEgressDenied(
+					"provider client certificate requires HTTPS backend TLS".to_owned(),
+				)
+			})?;
+		if tls.has_client_identity() {
+			return Err(ProxyError::SubstrateEgressDenied(
+				"provider client certificate conflicts with the configured backend TLS identity".to_owned(),
+			));
+		}
+		let version = backend_call
+			.backend_policies
+			.http
+			.as_ref()
+			.and_then(|http| http.version)
+			.or(backend_call.http_version_override);
+		let tls = resolve_backend_tls(inputs, tls.clone(), version)?;
+		return build_transport(
+			inputs,
+			backend_call,
+			hbone_source,
+			None,
+			backend_call.backend_policies.tunnel.as_ref(),
+			version,
+		)
+		.await
+		.map(|transport| replace_application_tls(transport, certificate.apply_to(&tls)));
+	}
 	build_transport(
 		inputs,
 		backend_call,
@@ -2102,6 +2174,39 @@ async fn build_backend_transport(
 			.or(backend_call.http_version_override),
 	)
 	.await
+}
+
+fn replace_application_tls(transport: Transport, tls: VersionedBackendTLS) -> Transport {
+	let application = ApplicationTransport::Tls(tls);
+	match transport {
+		Transport::Plain(_) => Transport::Plain(application),
+		Transport::Tunnel(_, config) => Transport::Tunnel(application, config),
+		Transport::Hbone(_, port, identities, headers) => {
+			Transport::Hbone(application, port, identities, headers)
+		},
+		Transport::DoubleHbone {
+			gateway_address,
+			gateway_identities,
+			waypoint_identities,
+			headers,
+			..
+		} => Transport::DoubleHbone {
+			gateway_address,
+			gateway_identities,
+			waypoint_identities,
+			inner: application,
+			headers,
+		},
+		Transport::HboneWaypoint {
+			waypoint_address,
+			identities,
+			..
+		} => Transport::HboneWaypoint {
+			waypoint_address,
+			identities,
+			inner: application,
+		},
+	}
 }
 
 fn get_backend_policies(
@@ -2589,7 +2694,8 @@ async fn make_backend_call(
 			log.add(|log| log.original_model = Some(original_model.0.clone()));
 		}
 		let resolved = match resolved {
-			model_router::ResolveResult::DirectResponse(resp) => {
+			model_router::ResolveResult::ModelDiscovery(resp) => {
+				log.add(|log| log.model_discovery = true);
 				return Err(ProxyError::direct_response(resp));
 			},
 			model_router::ResolveResult::Rejected(reason, resp) => {
@@ -2680,10 +2786,24 @@ async fn make_backend_call(
 				.session_affinity
 				.as_ref()
 				.and_then(|policy| policy.affinity_key(&req));
-			let (provider, handle) = ai
-				.select_provider(affinity_key)
-				.ok_or(ProxyError::NoHealthyEndpoints)?;
-			log.add(move |l| l.request_handle = Some(handle));
+			// A provider backed by a Service is scaled by the mean health of the Service's endpoints,
+			// and is unavailable when all of them are evicted.
+			let (provider, handle) = {
+				let discovery = inputs.stores.read_discovery();
+				ai.select_provider(affinity_key, |p| match &p.provider_backend {
+					Some(SimpleBackendReference::Service { name, .. }) => discovery
+						.services
+						.get_by_namespaced_host(name)
+						.and_then(|svc| svc.endpoints.mean_health()),
+					_ => Some(1.0),
+				})
+			}
+			.ok_or(ProxyError::NoHealthyEndpoints)?;
+			if provider.provider_backend.is_some() {
+				log.add(move |l| l.delegated_provider_request_handle = Some(handle));
+			} else {
+				log.add(move |l| l.request_handle = Some(handle));
+			}
 			let sub_backend_name = BackendTargetRef::Backend {
 				name: n.name.as_ref(),
 				namespace: n.namespace.as_ref(),
@@ -2701,6 +2821,13 @@ async fn make_backend_call(
 				..Default::default()
 			};
 			if let Some(provider_backend) = &provider.provider_backend {
+				let provider_policies = provider_defaults
+					.merge(policies.as_ref().clone())
+					.merge(sub_backend_policies);
+				log.add(|l| {
+					l.delegated_provider_health_policy = provider_policies.health.clone();
+					provider_policies.register_cel_expressions(l.cel.ctx());
+				});
 				let provider_backend =
 					super::resolve_simple_backend_with_policies(provider_backend, inputs.as_ref())?;
 				// Use backend_policies (not sub_backend_policies) so policies indexed without a
@@ -2711,10 +2838,7 @@ async fn make_backend_call(
 					&[&provider_backend.inline_policies],
 					None,
 				);
-				let effective_policies = provider_defaults
-					.merge(policies.as_ref().clone())
-					.merge(sub_backend_policies)
-					.merge(provider_backend_policies);
+				let effective_policies = provider_policies.merge(provider_backend_policies);
 
 				build_simple_backend_call(
 					&inputs,
@@ -2841,7 +2965,8 @@ async fn make_backend_call(
 				&& req.extensions().get::<EgressRequestProtocol>() == Some(&EgressRequestProtocol::Https)
 				&& policies.backend_tls.is_none()
 			{
-				// Re-originate intercepted HTTPS with TLS. Explicit settings can supply
+				// Originate TLS when the actor used HTTPS.
+				// Explicit settings can supply
 				// private roots or client identity.
 				Arc::make_mut(&mut policies).backend_tls = Some(http::backendtls::SYSTEM_TRUST.clone());
 			}
@@ -2893,6 +3018,7 @@ async fn make_backend_call(
 			))
 			.await?;
 		}
+		Box::pin(log.cel.ctx().maybe_buffer_request_body(&mut req)).await;
 	}
 	set_backend_cel_context(
 		&mut req,
@@ -3119,13 +3245,9 @@ async fn make_backend_call(
 								input_format: InputFormat::Realtime,
 								cache_convention: llm::CacheTokenConvention::pending(),
 								request_model,
-								original_model: None,
 								streaming: true,
 								provider: llm.provider.provider(),
-								input_tokens: None,
-								params: Default::default(),
-								prompt: Default::default(),
-								provider_state: None,
+								..Default::default()
 							})
 						});
 					}
@@ -3202,7 +3324,11 @@ async fn make_backend_call(
 		});
 		return Ok(resp);
 	}
-	let mut transport = build_backend_transport(&inputs, &backend_call, hbone_source).await?;
+	let client_certificate = req
+		.extensions()
+		.get::<http::backendtls::ClientCertificate>();
+	let mut transport =
+		build_backend_transport(&inputs, &backend_call, hbone_source, client_certificate).await?;
 	if callout && !matches!(backend, Backend::Service(..)) {
 		transport = inputs
 			.upstream
@@ -3508,7 +3634,7 @@ pub fn build_service_call(
 		return Ok(BackendCall {
 			static_target: false,
 			target: destination.clone(),
-			span_target: Some(strng::format!("{}:{port}", svc.hostname)),
+			span_target: Some(Target::Hostname(svc.hostname.clone(), port)),
 			http_version_override,
 			transport_override: None,
 			hbone_port: agent_hbone::DEFAULT_HBONE_PORT,
@@ -3693,7 +3819,7 @@ pub fn build_service_call(
 	Ok(BackendCall {
 		static_target: false,
 		target,
-		span_target: Some(strng::format!("{}:{port}", svc.hostname)),
+		span_target: Some(Target::Hostname(svc.hostname.clone(), port)),
 		http_version_override,
 		transport_override,
 		hbone_port,
@@ -3942,18 +4068,7 @@ fn should_retry(
 	req_snapshot: Option<&cel::RequestSnapshot>,
 ) -> bool {
 	match res {
-		Ok(resp) => {
-			if pol.codes.contains(&resp.status()) {
-				return true;
-			}
-			// A condition can match responses that status codes alone cannot, e.g. APIs that
-			// return a 200 but signal failure via a header.
-			if let Some(cond) = pol.condition.as_ref() {
-				let exec = cel::Executor::new_response(req_snapshot, resp);
-				return exec.eval_bool(cond.as_ref());
-			}
-			false
-		},
+		Ok(resp) => pol.matches_response(req_snapshot, resp),
 		Err(SnapshottedProxyError(e)) => e.is_retryable(),
 	}
 }
@@ -4005,6 +4120,7 @@ mod tests {
 		let spiffe_tls = SpiffeBackendTLS {
 			alpn: Some(vec!["h2".to_string()]),
 			verify_sans: vec![],
+			trust_domains: vec![],
 		};
 		assert_eq!(
 			spiffe_backend_alpns(&spiffe_tls, Some(::http::Version::HTTP_11)),
@@ -4022,6 +4138,7 @@ mod tests {
 		let spiffe_tls = SpiffeBackendTLS {
 			alpn: None,
 			verify_sans: vec![],
+			trust_domains: vec![],
 		};
 		assert_eq!(
 			spiffe_backend_alpns(&spiffe_tls, None),
@@ -4034,6 +4151,7 @@ mod tests {
 		let spiffe_tls = SpiffeBackendTLS {
 			alpn: None,
 			verify_sans: vec![],
+			trust_domains: vec![],
 		};
 		assert_eq!(
 			spiffe_backend_alpns(&spiffe_tls, Some(::http::Version::HTTP_11)),
@@ -4107,16 +4225,12 @@ mod tests {
 
 	fn llm_request() -> llm::LLMRequest {
 		llm::LLMRequest {
-			input_tokens: None,
 			input_format: llm::InputFormat::Completions,
 			cache_convention: llm::CacheTokenConvention::pending(),
 			request_model: "test-model".into(),
-			original_model: None,
 			provider: "test-provider".into(),
 			streaming: true,
-			params: Default::default(),
-			prompt: None,
-			provider_state: None,
+			..Default::default()
 		}
 	}
 
@@ -4412,6 +4526,39 @@ mod tests {
 		assert!(!req.headers().contains_key("x-original-url"));
 	}
 
+	#[test]
+	fn hop_by_hop_headers_strips_http2_upgrades() {
+		let mut req = ::http::Request::builder()
+			.uri("http://app/")
+			.header("connection", "upgrade")
+			.header("upgrade", "H2C, HTTP/2.0")
+			.header("http2-settings", "AAMAAABkAAQAAP__")
+			.body(http::Body::empty())
+			.expect("request should build");
+		assert!(hop_by_hop_headers(&mut req).is_none());
+		assert!(!req.headers().contains_key("connection"));
+		assert!(!req.headers().contains_key("upgrade"));
+		assert!(!req.headers().contains_key("http2-settings"));
+
+		let mut req = ::http::Request::builder()
+			.uri("http://app/")
+			.header("connection", "upgrade")
+			.header("upgrade", "websocket")
+			.header("upgrade", "h2c")
+			.body(http::Body::empty())
+			.expect("request should build");
+		hop_by_hop_headers(&mut req);
+		assert_eq!(
+			req
+				.headers()
+				.get_all("upgrade")
+				.iter()
+				.map(|v| v.to_str().unwrap())
+				.collect::<Vec<_>>(),
+			vec!["websocket"]
+		);
+	}
+
 	#[tokio::test]
 	async fn llm_session_affinity_pins_provider() {
 		let first = wiremock::MockServer::start().await;
@@ -4698,7 +4845,7 @@ async fn send_mirror(
 // that request policies such as `basicAuth` can read it when the
 // gateway acts as an authenticated forward proxy.
 // Preserve Trailer so Hyper's HTTP/1 encoder can forward the declared trailer fields.
-static HOP_HEADERS: [HeaderName; 7] = [
+static HOP_HEADERS: [HeaderName; 8] = [
 	header::CONNECTION,
 	// non-standard but still sent by libcurl and rejected by e.g. google
 	HeaderName::from_static("proxy-connection"),
@@ -4707,6 +4854,7 @@ static HOP_HEADERS: [HeaderName; 7] = [
 	header::TE,
 	header::TRANSFER_ENCODING,
 	header::UPGRADE,
+	HeaderName::from_static("http2-settings"),
 ];
 
 fn connection_header_tokens(headers: &HeaderMap) -> Vec<HeaderName> {
@@ -4749,7 +4897,7 @@ fn hop_by_hop_headers(req: &mut Request) -> Option<RequestUpgrade> {
 		.map(|s| s.contains("trailers"))
 		.unwrap_or(false);
 	let connection_headers = connection_header_tokens(req.headers());
-	let upgrade_type = get_upgrade_type(req.headers());
+	let upgrade_type = get_request_upgrade_type(req.headers());
 	for h in connection_headers {
 		req.headers_mut().remove(h);
 	}
@@ -4781,6 +4929,36 @@ fn hop_by_hop_headers(req: &mut Request) -> Option<RequestUpgrade> {
 	}
 }
 
+// Collects the requested upgrade protocols across all Upgrade headers, dropping HTTP/2 upgrades.
+// Once a backend accepts an upgrade the connection becomes an opaque tunnel; for HTTP/2 that would
+// let the client send arbitrary requests to the backend that bypass routing and policies.
+// Ignoring the upgrade is always safe: the client continues with HTTP/1.1.
+fn get_request_upgrade_type(headers: &HeaderMap) -> Option<HeaderValue> {
+	if !headers
+		.typed_get::<headers::Connection>()
+		.is_some_and(|con| con.contains(http::header::UPGRADE))
+	{
+		return None;
+	}
+	let protocols = headers
+		.get_all(http::header::UPGRADE)
+		.into_iter()
+		.filter_map(|value| value.to_str().ok())
+		.flat_map(|value| value.split(','))
+		.map(str::trim)
+		.filter(|p| {
+			!p.is_empty()
+				&& !p.eq_ignore_ascii_case("h2c")
+				&& !p.eq_ignore_ascii_case("h2")
+				&& !p.get(..6).is_some_and(|v| v.eq_ignore_ascii_case("http/2"))
+		})
+		.collect::<Vec<_>>();
+	if protocols.is_empty() {
+		return None;
+	}
+	HeaderValue::from_str(&protocols.join(", ")).ok()
+}
+
 fn get_upgrade_type(headers: &HeaderMap) -> Option<HeaderValue> {
 	if let Some(con) = headers.typed_get::<headers::Connection>() {
 		if con.contains(http::header::UPGRADE) {
@@ -4795,26 +4973,37 @@ fn get_upgrade_type(headers: &HeaderMap) -> Option<HeaderValue> {
 
 // Normalize the Host header into the URI authority so the rest of the code doesn't need to care
 // whether the client supplied Host or :authority.
-fn normalize_uri(tls: Option<&TLSConnectionInfo>, req: &mut Request) -> anyhow::Result<()> {
+fn normalize_uri(is_https: bool, req: &mut Request) -> Result<(), ProxyError> {
 	debug!("request before normalization: {req:?}");
-	let host = req.headers_mut().remove(http::header::HOST);
+	let host = match req.headers_mut().entry(http::header::HOST) {
+		http::header::Entry::Occupied(e) => {
+			let (_, mut values) = e.remove_entry_mult();
+			let host = values.next();
+			// RFC 9112 §3.2: more than one Host field line is a 400.
+			if values.next().is_some() {
+				return Err(ProxyError::InvalidRequest);
+			}
+			host
+		},
+		http::header::Entry::Vacant(_) => None,
+	};
 	if req.uri().authority().is_none()
 		&& let Some(host) = host
 	{
 		let mut parts = std::mem::take(req.uri_mut()).into_parts();
 		// TODO(https://github.com/hyperium/http/pull/811) actually make this shared
-		let host = Authority::try_from(host.as_bytes())?;
+		let host = Authority::try_from(host.as_bytes()).map_err(|_| ProxyError::InvalidRequest)?;
 
 		parts.authority = Some(host);
 		if parts.path_and_query.is_some() && parts.scheme.is_none() {
 			// TODO: or always do this?
-			if tls.is_some() {
+			if is_https {
 				parts.scheme = Some(Scheme::HTTPS);
 			} else {
 				parts.scheme = Some(Scheme::HTTP);
 			}
 		}
-		*req.uri_mut() = Uri::from_parts(parts)?
+		*req.uri_mut() = Uri::from_parts(parts).map_err(|e| ProxyError::Processing(e.into()))?
 	}
 	debug!("request after normalization: {req:?}");
 	Ok(())
@@ -4826,16 +5015,21 @@ fn set_destination_hostname(req: &mut Request) {
 		.uri()
 		.authority()
 		.map(|authority| authority.host())
-		.and_then(normalize_hostname)
-		.map(strng::new);
+		.and_then(normalize_hostname);
 	if let Some(destination) = req.extensions_mut().get_mut::<cel::DestinationContext>() {
 		destination.hostname = hostname;
 	}
 }
 
-fn normalize_hostname(hostname: &str) -> Option<String> {
+fn normalize_hostname(hostname: &str) -> Option<Strng> {
 	let hostname = hostname.strip_suffix('.').unwrap_or(hostname);
-	(!hostname.is_empty()).then(|| hostname.to_ascii_lowercase())
+	if hostname.is_empty() {
+		None
+	} else if hostname.bytes().any(|b| b.is_ascii_uppercase()) {
+		Some(strng::new(hostname.to_ascii_lowercase()))
+	} else {
+		Some(strng::new(hostname))
+	}
 }
 
 #[cfg(test)]
@@ -4856,7 +5050,7 @@ mod destination_context_tests {
 			hostname: None,
 		});
 
-		normalize_uri(None, &mut req).unwrap();
+		normalize_uri(false, &mut req).unwrap();
 		set_destination_hostname(&mut req);
 
 		assert_eq!(
@@ -4870,6 +5064,26 @@ mod destination_context_tests {
 				.and_then(|destination| destination.hostname.as_deref()),
 			Some("api.example.com")
 		);
+	}
+
+	#[test]
+	fn normalize_uri_scheme_controls_default_dynamic_port() {
+		for (is_https, expected_scheme, expected_port) in
+			[(false, Scheme::HTTP, 80), (true, Scheme::HTTPS, 443)]
+		{
+			let mut req = ::http::Request::builder()
+				.version(::http::Version::HTTP_11)
+				.uri("/plain")
+				.header(::http::header::HOST, "example.internal")
+				.body(http::Body::empty())
+				.unwrap();
+			normalize_uri(is_https, &mut req).unwrap();
+			assert_eq!(req.uri().scheme(), Some(&expected_scheme));
+			assert_eq!(
+				target_from_request(&req).unwrap(),
+				Target::from(("example.internal", expected_port))
+			);
+		}
 	}
 }
 
@@ -4917,7 +5131,7 @@ fn apply_internal_path(req: &mut Request, internal: &InternalBackend) -> Result<
 pub struct BackendCall {
 	static_target: bool,
 	pub target: Target,
-	pub span_target: Option<Strng>,
+	pub span_target: Option<Target>,
 	pub http_version_override: Option<::http::Version>,
 	pub transport_override: Option<(InboundProtocol, Vec<Identity>)>,
 	pub hbone_port: u16,
@@ -4934,7 +5148,7 @@ impl BackendCall {
 
 	pub fn from_shared(target: Target, backend_policies: Arc<BackendPolicies>) -> Self {
 		let span_target = match &target {
-			Target::Hostname(hostname, port) => Some(strng::format!("{hostname}:{port}")),
+			Target::Hostname(..) => Some(target.clone()),
 			Target::Address(_) | Target::UnixSocket(_) => None,
 		};
 		Self {
@@ -5130,6 +5344,7 @@ struct PolicyClientContext {
 	outbound: Option<OutboundCallLabels>,
 	span_writer: SpanWriter,
 	dtrace_scope: Option<String>,
+	buffer_limit: Option<http::BufferLimit>,
 }
 
 impl PolicyClient {
@@ -5145,19 +5360,29 @@ impl PolicyClient {
 	}
 
 	pub(crate) fn with_parent_extensions(&self, extensions: &::http::Extensions) -> PolicyClient {
-		let Some(span_writer) = extensions.get::<SpanWriter>().cloned() else {
+		let span_writer = extensions.get::<SpanWriter>();
+		let buffer_limit = extensions.get::<http::BufferLimit>();
+		let context = self.context.as_deref();
+		if span_writer.is_none() && buffer_limit.is_none() {
 			return self.clone();
-		};
+		}
 		PolicyClient {
 			inputs: self.inputs.clone(),
 			context: Some(Arc::new(PolicyClientContext {
 				outbound: self.outbound(),
-				span_writer,
-				dtrace_scope: self
-					.context
-					.as_ref()
-					.and_then(|context| context.dtrace_scope.clone()),
+				span_writer: span_writer
+					.or_else(|| context.map(|c| &c.span_writer))
+					.cloned()
+					.unwrap_or_default(),
+				dtrace_scope: context.and_then(|c| c.dtrace_scope.clone()),
+				buffer_limit: buffer_limit.cloned(),
 			})),
+		}
+	}
+
+	pub(crate) fn copy_parent_buffer_limit<B>(&self, req: &mut ::http::Request<B>) {
+		if let Some(limit) = self.context.as_ref().and_then(|c| c.buffer_limit.clone()) {
+			req.extensions_mut().insert(limit);
 		}
 	}
 
@@ -5176,6 +5401,7 @@ impl PolicyClient {
 					.map(|context| context.span_writer.clone())
 					.unwrap_or_default(),
 				dtrace_scope: None,
+				buffer_limit: self.context.as_ref().and_then(|c| c.buffer_limit.clone()),
 			})),
 		}
 	}
@@ -5191,6 +5417,7 @@ impl PolicyClient {
 					.map(|context| context.span_writer.clone())
 					.unwrap_or_default(),
 				dtrace_scope: Some(scope.into()),
+				buffer_limit: self.context.as_ref().and_then(|c| c.buffer_limit.clone()),
 			})),
 		}
 	}

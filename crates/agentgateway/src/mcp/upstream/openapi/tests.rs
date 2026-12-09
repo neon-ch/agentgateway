@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use agent_core::{metrics, strng};
 use hickory_resolver::config::{ResolverConfig, ResolverOpts};
-use openapiv3::{OpenAPI, ReferenceOr};
+use openapiv3::OpenAPI;
 use prometheus_client::registry::Registry;
 use rmcp::model::Tool;
 use rstest::rstest;
@@ -195,7 +195,8 @@ async fn setup_with_prefix(prefix: &str) -> (MockServer, Handler) {
 			(test_tool_get, upstream_call_get),
 			(test_tool_doc, upstream_call_doc),
 			(test_tool_post, upstream_call_post),
-		],
+		]
+		.into(),
 		prefix.to_string(),
 	);
 
@@ -437,6 +438,122 @@ async fn test_call_tool_get_with_header() {
 		result.unwrap().structured_content.unwrap(),
 		expected_response
 	);
+}
+
+#[tokio::test]
+async fn test_call_tool_omits_null_query_values() {
+	let (server, handler) = setup().await;
+	Mock::given(method("GET"))
+		.and(path("/users/123"))
+		.respond_with(ResponseTemplate::new(200).set_body_json(json!({ "id": "123" })))
+		.mount(&server)
+		.await;
+	let args = json!({
+		"path": { "user_id": "123" },
+		"query": { "verbose": null, "enabled": false, "limit": 0, "q": "", "tags": [null, "ready"] }
+	});
+	let result = handler
+		.call_tool(
+			"get_user",
+			Some(args.as_object().unwrap().clone()),
+			&IncomingRequestContext::empty(),
+		)
+		.await
+		.unwrap();
+	assert!(!result.is_error.unwrap_or(false));
+	let requests = server.received_requests().await.unwrap();
+	let query: HashMap<_, _> = requests[0].url.query_pairs().into_owned().collect();
+	assert_eq!(
+		query,
+		HashMap::from([
+			("enabled".to_string(), "false".to_string()),
+			("limit".to_string(), "0".to_string()),
+			("q".to_string(), "".to_string()),
+			("tags".to_string(), "ready".to_string()),
+		])
+	);
+}
+
+#[rstest]
+#[case(200, false)]
+#[case(400, true)]
+#[case(401, true)]
+#[case(404, true)]
+#[case(429, true)]
+#[tokio::test]
+async fn test_call_tool_preserves_http_error_status(
+	#[case] status: u16,
+	#[case] failed: bool,
+	#[values(true, false)] json_body: bool,
+) {
+	let (server, handler) = setup().await;
+	let body = json!({ "code": 400, "message": "Invalid filter" });
+	let response = if json_body {
+		ResponseTemplate::new(status).set_body_json(&body)
+	} else {
+		ResponseTemplate::new(status).set_body_string("Invalid filter")
+	};
+	Mock::given(method("GET"))
+		.and(path("/users/123"))
+		.respond_with(response)
+		.mount(&server)
+		.await;
+	let args = json!({ "path": { "user_id": "123" } });
+	let result = handler
+		.call_tool(
+			"get_user",
+			Some(args.as_object().unwrap().clone()),
+			&IncomingRequestContext::empty(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(result.is_error.unwrap_or(false), failed);
+	let rmcp::model::ContentBlock::Text(text) = &result.content[0] else {
+		panic!("expected text content");
+	};
+	if json_body {
+		assert_eq!(result.structured_content, Some(body.clone()));
+		assert_eq!(serde_json::from_str::<Value>(&text.text).unwrap(), body);
+	} else {
+		assert!(result.structured_content.is_none());
+		assert_eq!(text.text, "Invalid filter");
+	}
+}
+
+#[rstest]
+#[case(200, false)]
+#[case(400, true)]
+#[tokio::test]
+async fn test_call_tool_empty_and_binary_error_status(
+	#[case] status: u16,
+	#[case] failed: bool,
+	#[values("", "audio/wav", "application/octet-stream")] mime: &str,
+) {
+	let (server, handler) = setup().await;
+	let response = if mime.is_empty() {
+		ResponseTemplate::new(status)
+	} else {
+		ResponseTemplate::new(status)
+			.insert_header("content-type", mime)
+			.set_body_bytes(vec![0xff, 0xfe, 0x80])
+	};
+	Mock::given(method("GET"))
+		.and(path("/users/123"))
+		.respond_with(response)
+		.mount(&server)
+		.await;
+	let args = json!({ "path": { "user_id": "123" } });
+	let result = handler
+		.call_tool(
+			"get_user",
+			Some(args.as_object().unwrap().clone()),
+			&IncomingRequestContext::empty(),
+		)
+		.await
+		.unwrap();
+	assert_eq!(result.is_error.unwrap_or(false), failed);
+	assert_eq!(result.content.len(), usize::from(!mime.is_empty()));
+	assert!(result.structured_content.is_none());
 }
 
 #[tokio::test]
@@ -764,8 +881,11 @@ async fn test_call_tool_response_wrapping() {
 	}
 }
 
+#[rstest]
+#[case(200, false)]
+#[case(400, true)]
 #[tokio::test]
-async fn test_call_tool_image_response() {
+async fn test_call_tool_image_response(#[case] status: u16, #[case] failed: bool) {
 	let (server, handler) = setup().await;
 
 	// PNG signature followed by bytes that are not valid UTF-8
@@ -774,7 +894,7 @@ async fn test_call_tool_image_response() {
 	Mock::given(method("GET"))
 		.and(path("/users/img"))
 		.respond_with(
-			ResponseTemplate::new(200)
+			ResponseTemplate::new(status)
 				.insert_header("content-type", "image/png; charset=binary")
 				.set_body_bytes(png.to_vec()),
 		)
@@ -791,6 +911,7 @@ async fn test_call_tool_image_response() {
 		.await
 		.unwrap();
 
+	assert_eq!(result.is_error.unwrap_or(false), failed);
 	assert!(result.structured_content.is_none());
 	assert_eq!(result.content.len(), 1);
 	let rmcp::model::ContentBlock::Image(image) = &result.content[0] else {
@@ -1978,6 +2099,7 @@ async fn test_openapi_from_url() {
 			"/users/{user_id}": {
 				"get": {
 					"summary": "Get user details",
+					"operationId": "getUser",
 					"parameters": [
 						{
 							"name": "user_id",
@@ -2009,6 +2131,7 @@ async fn test_openapi_from_url() {
 			"/users": {
 				"post": {
 					"summary": "Create a new user",
+					"operationId": "createUser",
 					"requestBody": {
 						"required": true,
 						"content": {
@@ -2087,6 +2210,7 @@ async fn test_openapi_from_url() {
 			condition: None,
 			spec: local_target_spec,
 			policies: None,
+			list_cache: None,
 		})],
 		stateful_mode: McpStatefulMode::Stateful,
 		prefix_mode: None,
@@ -2134,47 +2258,19 @@ async fn test_openapi_from_url() {
 
 		// Verify it's an OpenAPI target spec with the fetched schema
 		if let crate::types::agent::McpTargetSpec::OpenAPI(openapi_target) = &target.spec {
-			let schema = &openapi_target.schema;
-			assert_eq!(schema.openapi, "3.0.0");
-			assert_eq!(schema.info.title, "User API");
-			assert_eq!(schema.info.version, "1.0.0");
-
-			// Check if paths contains the expected paths
-			let has_users_path = schema.paths.paths.contains_key("/users");
-			assert!(has_users_path, "Schema should contain /users path");
-
-			let has_users_id_path = schema.paths.paths.contains_key("/users/{user_id}");
-			assert!(
-				has_users_id_path,
-				"Schema should contain /users/{{user_id}} path"
+			let mut tools: Vec<_> = openapi_target
+				.tools
+				.iter()
+				.map(|(t, _)| (t.name.as_ref(), t.title.as_deref()))
+				.collect();
+			tools.sort();
+			assert_eq!(
+				tools,
+				vec![
+					("createUser", Some("Create a new user")),
+					("getUser", Some("Get user details")),
+				]
 			);
-
-			// Verify the path details were preserved
-			if let Some(path_item_ref) = schema.paths.paths.get("/users/{user_id}") {
-				match path_item_ref {
-					ReferenceOr::Item(path_item) => {
-						if let Some(get_op) = &path_item.get {
-							assert_eq!(get_op.summary.as_deref(), Some("Get user details"));
-						}
-					},
-					ReferenceOr::Reference { reference: _ } => {
-						panic!("Expected path item, got reference");
-					},
-				}
-			}
-
-			if let Some(path_item_ref) = schema.paths.paths.get("/users") {
-				match path_item_ref {
-					ReferenceOr::Item(path_item) => {
-						if let Some(post_op) = &path_item.post {
-							assert_eq!(post_op.summary.as_deref(), Some("Create a new user"));
-						}
-					},
-					ReferenceOr::Reference { reference: _ } => {
-						panic!("Expected path item, got reference");
-					},
-				}
-			}
 		} else {
 			panic!("Expected OpenAPI target spec, got {:?}", target.spec);
 		}
@@ -2425,7 +2521,7 @@ async fn test_call_tool_with_binary_body() {
 	);
 	let handler = Handler::new(
 		upstream_client,
-		vec![(test_tool_upload, upstream_call_upload)],
+		vec![(test_tool_upload, upstream_call_upload)].into(),
 		"".to_string(),
 	);
 
@@ -2510,4 +2606,13 @@ async fn initialize_falls_back_when_client_requests_modern_only_version() {
 	let first = stream.next().await.unwrap().unwrap();
 	let value = serde_json::to_value(first).unwrap();
 	assert_eq!(value["result"]["protocolVersion"], json!("2025-11-25"));
+}
+
+#[rstest]
+#[case::params("get", "/v1/products/{productId}", "getV1ProductsProductId")]
+#[case::root("get", "/", "get")]
+#[case::mixed_param_segment("get", "/files/{name}.json", "getFilesName_json")]
+#[case::separators_kept("post", "/pet-store/user_profiles", "postPet-storeUser_profiles")]
+fn test_derive_tool_name(#[case] verb: &str, #[case] route: &str, #[case] expected: &str) {
+	assert_eq!(super::derive_tool_name(verb, route), expected);
 }

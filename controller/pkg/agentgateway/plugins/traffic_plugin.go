@@ -50,6 +50,7 @@ const (
 	extprocPolicySuffix            = ":extproc"
 	rbacPolicySuffix               = ":rbac"
 	localRateLimitPolicySuffix     = ":rl-local"
+	concurrencyLimitPolicySuffix   = ":concurrency"
 	globalRateLimitPolicySuffix    = ":rl-global"
 	transformationPolicySuffix     = ":transformation"
 	csrfPolicySuffix               = ":csrf"
@@ -750,6 +751,26 @@ func translatePolicyInheritance(strategy *agentgateway.PolicyStrategy) api.Polic
 }
 
 func processRetriesPolicy(retry *agentgateway.Retry, basePolicyName string, policy types.NamespacedName) (*api.Policy, error) {
+	translatedRetry, err := translateRetry(retry)
+
+	retryPolicy := &api.Policy{
+		Key:  basePolicyName + retryPolicySuffix,
+		Name: TypedResourceFromName(wellknown.AgentgatewayPolicyGVK.Kind, policy),
+		Kind: &api.Policy_Traffic{
+			Traffic: &api.TrafficPolicySpec{
+				Kind: &api.TrafficPolicySpec_Retry{Retry: translatedRetry},
+			},
+		},
+	}
+
+	logger.Debug("generated Retry policy",
+		"policy", basePolicyName,
+		"agentgateway_policy", retryPolicy.Name)
+
+	return retryPolicy, err
+}
+
+func translateRetry(retry *agentgateway.Retry) (*api.Retry, error) {
 	translatedRetry := &api.Retry{}
 	var errs []error
 
@@ -787,21 +808,7 @@ func processRetriesPolicy(retry *agentgateway.Retry, basePolicyName string, poli
 		translatedRetry.Condition = string(*retry.Condition)
 	}
 
-	retryPolicy := &api.Policy{
-		Key:  basePolicyName + retryPolicySuffix,
-		Name: TypedResourceFromName(wellknown.AgentgatewayPolicyGVK.Kind, policy),
-		Kind: &api.Policy_Traffic{
-			Traffic: &api.TrafficPolicySpec{
-				Kind: &api.TrafficPolicySpec_Retry{Retry: translatedRetry},
-			},
-		},
-	}
-
-	logger.Debug("generated Retry policy",
-		"policy", basePolicyName,
-		"agentgateway_policy", retryPolicy.Name)
-
-	return retryPolicy, errors.Join(errs...)
+	return translatedRetry, errors.Join(errs...)
 }
 
 func processDirectResponseTraffic(_ PolicyCtx, directResponse *agentgateway.DirectResponse, _ types.NamespacedName) (*api.Policy_Traffic, error) {
@@ -1799,11 +1806,18 @@ func processRateLimitPolicy(
 
 	var localEntries []agentgateway.ConditionalPolicyEntry[[]agentgateway.LocalRateLimit]
 	var globalEntries []agentgateway.ConditionalPolicyEntry[agentgateway.GlobalRateLimit]
+	var concurrencyEntries []agentgateway.ConditionalPolicyEntry[[]agentgateway.ConcurrencyLimit]
 	for cond := range conditional {
 		if cond.Policy.Local != nil {
 			localEntries = append(localEntries, agentgateway.ConditionalPolicyEntry[[]agentgateway.LocalRateLimit]{
 				Condition: cond.Condition,
 				Policy:    cond.Policy.Local,
+			})
+		}
+		if cond.Policy.Concurrency != nil {
+			concurrencyEntries = append(concurrencyEntries, agentgateway.ConditionalPolicyEntry[[]agentgateway.ConcurrencyLimit]{
+				Condition: cond.Condition,
+				Policy:    cond.Policy.Concurrency,
 			})
 		}
 		if cond.Policy.Global != nil {
@@ -1827,6 +1841,15 @@ func processRateLimitPolicy(
 	}
 	if len(globalEntries) > 0 {
 		pol, err := processConditionalEntries(globalEntries, processGlobalRateLimitTraffic, globalRateLimitPolicySuffix, ctx, policyPhase, basePolicyName, policy)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if pol != nil {
+			agwPolicies = append(agwPolicies, pol)
+		}
+	}
+	if len(concurrencyEntries) > 0 {
+		pol, err := processConditionalEntries(concurrencyEntries, processConcurrencyLimitTraffic, concurrencyLimitPolicySuffix, ctx, policyPhase, basePolicyName, policy)
 		if err != nil {
 			errs = append(errs, err)
 		}
@@ -1864,7 +1887,42 @@ func processConcreteRateLimitPolicy(ctx PolicyCtx, rl *agentgateway.RateLimits, 
 		}
 	}
 
+	if rl.Concurrency != nil {
+		tp, err := processConcurrencyLimitTraffic(ctx, &rl.Concurrency, policy)
+		if err != nil {
+			errs = append(errs, err)
+		}
+		if tp != nil {
+			tp.Traffic.Phase = phase(policyPhase)
+			agwPolicies = append(agwPolicies, &api.Policy{
+				Key:  basePolicyName + concurrencyLimitPolicySuffix,
+				Name: TypedResourceFromName(wellknown.AgentgatewayPolicyGVK.Kind, policy),
+				Kind: tp,
+			})
+		}
+	}
+
 	return agwPolicies, errors.Join(errs...)
+}
+
+// processConcurrencyLimitTraffic translates in-flight request limits.
+func processConcurrencyLimitTraffic(_ PolicyCtx, limits *[]agentgateway.ConcurrencyLimit, _ types.NamespacedName) (*api.Policy_Traffic, error) {
+	var errs []error
+	rules := make([]*api.TrafficPolicySpec_ConcurrencyLimit_Rule, 0, len(*limits))
+	for _, limit := range *limits {
+		rule := &api.TrafficPolicySpec_ConcurrencyLimit_Rule{
+			Limit: uint32(limit.Limit), //nolint:gosec // G115: Limit is validated by kubebuilder to be >= 1
+		}
+		rule.Key = castCELPtr(limit.Key, func(expr agentgateway.CELExpression) {
+			errs = append(errs, fmt.Errorf("concurrency limit key is not a valid CEL expression: %s", expr))
+		})
+		rules = append(rules, rule)
+	}
+	return &api.Policy_Traffic{Traffic: &api.TrafficPolicySpec{
+		Kind: &api.TrafficPolicySpec_ConcurrencyLimit_{
+			ConcurrencyLimit: &api.TrafficPolicySpec_ConcurrencyLimit{Rules: rules},
+		},
+	}}, errors.Join(errs...)
 }
 
 // processLocalRateLimitPolicy processes local rate limiting configuration
@@ -2045,7 +2103,7 @@ func BuildBackendRef(ctx PolicyCtx, ref gwv1.BackendObjectReference, defaultNS s
 		Group: string(group),
 		Kind:  string(kind),
 	}
-	if err := checkBackendRefGrant(ctx, ref, defaultNS, gk); err != nil {
+	if err := CheckBackendRefGrant(ctx, ref, defaultNS, gk); err != nil {
 		return nil, err
 	}
 	if ctx.RouteBackend != nil {
@@ -2054,7 +2112,9 @@ func BuildBackendRef(ctx PolicyCtx, ref gwv1.BackendObjectReference, defaultNS s
 	return ctx.References.PolicyBackend(ctx.Krt, defaultNS, gk, ref.Name, ref.Namespace, ref.Port)
 }
 
-func checkBackendRefGrant(ctx PolicyCtx, ref gwv1.BackendObjectReference, defaultNS string, gk schema.GroupKind) error {
+// CheckBackendRefGrant returns an error if a cross-namespace backendRef from the
+// policy source in ctx is not permitted by ReferenceGrants under the configured mode.
+func CheckBackendRefGrant(ctx PolicyCtx, ref gwv1.BackendObjectReference, defaultNS string, gk schema.GroupKind) error {
 	// Route-like sources follow the route grant mode, which BackendAllowed applies.
 	if ref.Namespace != nil &&
 		string(*ref.Namespace) != defaultNS &&
@@ -2462,7 +2522,7 @@ func referencedBackendsFromPolicy(ctx krt.HandlerContext, policy *agentgateway.A
 		kind := ptr.OrDefault(ref.Kind, wellknown.ServiceKind)
 		group := ptr.OrDefault(ref.Group, "")
 		gk := schema.GroupKind{Group: string(group), Kind: string(kind)}
-		if err := checkBackendRefGrant(PolicyCtx{Krt: ctx, Collections: agw, Grants: grants, SourceGVK: sourceGVK}, ref, policy.Namespace, gk); err != nil {
+		if err := CheckBackendRefGrant(PolicyCtx{Krt: ctx, Collections: agw, Grants: grants, SourceGVK: sourceGVK}, ref, policy.Namespace, gk); err != nil {
 			continue
 		}
 		backends = append(backends, utils.TypedNamespacedName{
@@ -2574,6 +2634,9 @@ func BackendReferencesFromBackendPolicy(s *agentgateway.BackendFull, app func(re
 			if p.BedrockGuardrails != nil {
 				appAuxiliaryTunnel(p.BedrockGuardrails.Policies)
 			}
+			if p.Policies != nil {
+				appAuxiliaryTunnel(p.Policies)
+			}
 		}
 		for _, p := range s.AI.PromptGuard.Response {
 			if p.Webhook != nil {
@@ -2584,6 +2647,9 @@ func BackendReferencesFromBackendPolicy(s *agentgateway.BackendFull, app func(re
 			}
 			if p.BedrockGuardrails != nil {
 				appAuxiliaryTunnel(p.BedrockGuardrails.Policies)
+			}
+			if p.Policies != nil {
+				appAuxiliaryTunnel(p.Policies)
 			}
 		}
 	}

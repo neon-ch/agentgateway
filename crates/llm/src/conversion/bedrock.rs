@@ -691,6 +691,7 @@ pub mod from_completions {
 
 	use super::helpers;
 	use crate::bedrock::Provider;
+	use crate::conversion::ToolCallSource;
 	use crate::conversion::completions::parse_data_url;
 	use crate::types::ResponseType;
 	use crate::types::completions::typed::UsagePromptDetails;
@@ -859,13 +860,13 @@ pub mod from_completions {
 						}));
 					},
 					completions::MessageToolCalls::Custom(call) => {
-						let input = match serde_json::from_str::<serde_json::Value>(&call.custom_tool.input) {
+						let input = match serde_json::from_str::<serde_json::Value>(&call.custom.input) {
 							Ok(serde_json::Value::Object(input)) => serde_json::Value::Object(input),
 							_ => serde_json::json!({}),
 						};
 						content.push(bedrock::ContentBlock::ToolUse(bedrock::ToolUseBlock {
 							tool_use_id: call.id.clone(),
-							name: tool_name_map.register(&call.custom_tool.name),
+							name: tool_name_map.register(&call.custom.name),
 							input,
 						}));
 					},
@@ -965,7 +966,7 @@ pub mod from_completions {
 						tool_name_map.register(&call.function.name);
 					},
 					completions::MessageToolCalls::Custom(call) => {
-						tool_name_map.register(&call.custom_tool.name);
+						tool_name_map.register(&call.custom.name);
 					},
 				};
 			}
@@ -1187,8 +1188,8 @@ pub mod from_completions {
 			performance_config: None,
 			service_tier: req
 				.service_tier
-				.as_deref()
-				.and_then(helpers::service_tier_from_openai),
+				.as_ref()
+				.and_then(|tier| helpers::service_tier_from_openai(tier.as_str())),
 		};
 		if let Some(caching) = prompt_caching {
 			helpers::apply_prompt_caching(&mut bedrock_request, caching);
@@ -1246,12 +1247,16 @@ pub mod from_completions {
 		let resp = serde_json::from_slice::<bedrock::ConverseResponse>(bytes)
 			.map_err(logged_response_parsing(bytes))?;
 		let provider_usage = resp.usage.as_ref().map(super::super::ProviderUsage::from);
+		let finish_reasons = types::finish_reasons([types::serialize_str(&resp.stop_reason)]);
 		let openai = translate_response_internal(resp, model, tool_name_map)?;
 		let passthrough = json::convert::<_, types::completions::Response>(&openai)
 			.map_err(AIError::ResponseParsing)?;
-		Ok(Box::new(super::super::ResponseWithProviderUsage {
+		Ok(Box::new(super::super::ProviderResponse {
 			response: passthrough,
-			provider_usage,
+			usage: provider_usage,
+			id: None,
+			finish_reasons,
+			tool_calls: ToolCallSource::ClientResponse,
 		}))
 	}
 
@@ -1345,6 +1350,7 @@ pub mod from_completions {
 									name: Some(name),
 									arguments: None,
 								}),
+								extra_content: None,
 							},
 						]);
 						let choice = completions::ChatChoiceStream::with_delta(d);
@@ -1416,6 +1422,7 @@ pub mod from_completions {
 											name: None,
 											arguments: Some(tu.input),
 										}),
+										extra_content: None,
 									}]);
 								}
 							},
@@ -1446,6 +1453,7 @@ pub mod from_completions {
 										name: None,
 										arguments: Some("{}".to_string()),
 									}),
+									extra_content: None,
 								},
 							]);
 							mk(vec![completions::ChatChoiceStream::with_delta(d)], None)
@@ -1466,6 +1474,9 @@ pub mod from_completions {
 					mk(vec![choice], None)
 				},
 				bedrock::ConverseStreamOutput::MessageStop(stop) => {
+					if let Some(reason) = crate::types::serialize_str(&stop.stop_reason) {
+						log.update(|r| r.response.set_finish_reason(0, reason.clone()));
+					}
 					let translated_finish_reason = translate_stop_reason(&stop.stop_reason);
 					finish_reason = crate::types::serialize_str(&translated_finish_reason);
 
@@ -1555,6 +1566,7 @@ pub mod from_messages {
 
 	use super::helpers;
 	use crate::bedrock::Provider;
+	use crate::conversion::ToolCallSource;
 	use crate::types::ResponseType;
 	use crate::{AIError, StreamingUsageGuard, json, logged_response_parsing, parse, types};
 
@@ -1587,9 +1599,9 @@ pub mod from_messages {
 		catalog: crate::model_catalog::Catalog<'_>,
 	) -> Result<(bedrock::ConverseRequest, super::BedrockToolNameMap), AIError> {
 		let capabilities = crate::model_catalog::anthropic_thinking_capabilities(&req.model, catalog);
-		if let Some(messages::ThinkingInput::Enabled { display, .. }) = req.thinking
-			&& capabilities.adaptive
+		if capabilities.adaptive
 			&& !capabilities.legacy
+			&& let Some(messages::ThinkingInput::Enabled { display, .. }) = req.thinking
 		{
 			req.thinking = Some(messages::ThinkingInput::Adaptive { display });
 			req
@@ -1597,6 +1609,15 @@ pub mod from_messages {
 				.get_or_insert_default()
 				.effort
 				.get_or_insert(messages::ThinkingEffort::High);
+		}
+		if matches!(req.thinking, Some(messages::ThinkingInput::Disabled {})) {
+			// Always-on models reject `disabled`; omitting `thinking` is the documented remedy.
+			if capabilities.always_on {
+				req.thinking = None;
+			// Between-tools models turn thinking off with `between_tools` instead of `disabled`.
+			} else if capabilities.between_tools {
+				req.thinking = Some(messages::ThinkingInput::BetweenTools {});
+			}
 		}
 		let mut tool_name_map = super::BedrockToolNameMap::default();
 		for tool in req.tools.iter().flatten() {
@@ -2080,7 +2101,7 @@ pub mod from_messages {
 						"type": "enabled",
 						"budget_tokens": budget_tokens
 					}),
-					*display,
+					display.as_deref(),
 				),
 				messages::ThinkingInput::Disabled {} => (
 					serde_json::json!({
@@ -2092,7 +2113,13 @@ pub mod from_messages {
 					serde_json::json!({
 						"type": "adaptive"
 					}),
-					*display,
+					display.as_deref(),
+				),
+				messages::ThinkingInput::BetweenTools {} => (
+					serde_json::json!({
+						"type": "between_tools"
+					}),
+					None,
 				),
 			};
 			if let Some(display) = display {
@@ -2113,17 +2140,21 @@ pub mod from_messages {
 			upsert_additional_field("top_k", top_k.into());
 		}
 
+		// Preserve the Anthropic fast-mode request.
+		if let Some(speed) = &req.speed {
+			upsert_additional_field("speed", String::from(speed.clone()).into());
+		}
+
 		// Preserve explicit output_config in Anthropic's model-specific envelope.
 		if let Some(output_config) = requested_output_config_json {
 			upsert_additional_field("output_config", output_config);
 		}
 
-		// Extract beta headers from HTTP headers if provided
-		let beta_headers = headers.and_then(|h| helpers::extract_beta_headers(h).ok().flatten());
-
-		if let Some(beta_array) = beta_headers {
-			// Add beta headers to additionalModelRequestFields.
-			upsert_additional_field("anthropic_beta", serde_json::Value::Array(beta_array));
+		let required_beta =
+			(req.speed == Some(messages::Speed::Fast)).then_some(crate::anthropic::FAST_MODE_BETA);
+		let betas = helpers::converse_betas(headers, required_beta);
+		if !betas.is_empty() {
+			upsert_additional_field("anthropic_beta", betas.into());
 		}
 
 		// Build guardrail configuration if provider has it configured
@@ -2220,12 +2251,16 @@ pub mod from_messages {
 		let resp = serde_json::from_slice::<bedrock::ConverseResponse>(bytes)
 			.map_err(logged_response_parsing(bytes))?;
 		let provider_usage = resp.usage.as_ref().map(super::super::ProviderUsage::from);
+		let finish_reasons = types::finish_reasons([types::serialize_str(&resp.stop_reason)]);
 		let openai = translate_response_internal(resp, model, tool_name_map)?;
 		let passthrough =
 			json::convert::<_, types::messages::Response>(&openai).map_err(AIError::ResponseParsing)?;
-		Ok(Box::new(super::super::ResponseWithProviderUsage {
+		Ok(Box::new(super::super::ProviderResponse {
 			response: passthrough,
-			provider_usage,
+			usage: provider_usage,
+			id: None,
+			finish_reasons,
+			tool_calls: ToolCallSource::ClientResponse,
 		}))
 	}
 
@@ -2241,7 +2276,7 @@ pub mod from_messages {
 	pub fn translate_error(bytes: &Bytes) -> Result<Bytes, AIError> {
 		let message = super::error_message(bytes);
 		let m = types::messages::typed::MessagesErrorResponse {
-			r#type: "".to_owned(),
+			r#type: "error".to_owned(),
 			error: types::messages::typed::MessagesError {
 				r#type: "invalid_request_error".to_string(),
 				message,
@@ -2489,6 +2524,9 @@ pub mod from_messages {
 					out
 				},
 				bedrock::ConverseStreamOutput::MessageStop(stop) => {
+					if let Some(reason) = crate::types::serialize_str(&stop.stop_reason) {
+						log.update(|r| r.response.set_finish_reason(0, reason.clone()));
+					}
 					pending_stop_reason = Some(stop.stop_reason);
 					vec![]
 				},
@@ -2600,6 +2638,7 @@ pub mod from_responses {
 
 	use super::{ReasoningCarrier, helpers, responses_output_status};
 	use crate::bedrock::Provider;
+	use crate::conversion::ToolCallSource;
 	use crate::conversion::completions::parse_data_url;
 	use crate::types::ResponseType;
 	use crate::{AIError, StreamingUsageGuard, json, logged_response_parsing, parse, types};
@@ -3384,6 +3423,7 @@ pub mod from_responses {
 		let resp = serde_json::from_slice::<bedrock::ConverseResponse>(bytes)
 			.map_err(logged_response_parsing(bytes))?;
 		let provider_usage = resp.usage.as_ref().map(super::super::ProviderUsage::from);
+		let finish_reasons = types::finish_reasons([types::serialize_str(&resp.stop_reason)]);
 		let adapter = super::ConverseResponseAdapter::from_response(resp, model)?;
 		let mut typed = adapter.to_responses_typed(tool_name_map);
 		if let Some(namespaces) = namespaces {
@@ -3391,9 +3431,12 @@ pub mod from_responses {
 		}
 		let passthrough =
 			json::convert::<_, types::responses::Response>(&typed).map_err(AIError::ResponseParsing)?;
-		Ok(Box::new(super::super::ResponseWithProviderUsage {
+		Ok(Box::new(super::super::ProviderResponse {
 			response: passthrough,
-			provider_usage,
+			usage: provider_usage,
+			id: None,
+			finish_reasons,
+			tool_calls: ToolCallSource::ClientResponse,
 		}))
 	}
 
@@ -3797,6 +3840,9 @@ pub mod from_responses {
 					events
 				},
 				bedrock::ConverseStreamOutput::MessageStop(stop) => {
+					if let Some(reason) = crate::types::serialize_str(&stop.stop_reason) {
+						log.update(|r| r.response.set_finish_reason(0, reason.clone()));
+					}
 					pending_stop_reason = Some(stop.stop_reason);
 					vec![]
 				},
@@ -3918,6 +3964,8 @@ pub mod from_responses {
 								code: ResponseErrorCode::Other("content_filter".to_string()),
 								message: "Content filtered by guardrails".to_string(),
 								misalignment: None,
+								param: None,
+								r#type: None,
 							},
 						),
 						Some(bedrock::StopReason::ToolUse) => {
@@ -3946,53 +3994,13 @@ pub mod from_responses {
 	}
 }
 
-pub mod from_anthropic_token_count {
-	use crate::{AIError, types};
-
-	pub fn translate(
-		req: &types::count_tokens::Request,
-		headers: &http::HeaderMap,
-	) -> Result<Vec<u8>, AIError> {
-		use base64::Engine;
-		let anthropic_version = headers
-			.get("anthropic-version")
-			.and_then(|v| v.to_str().ok())
-			.unwrap_or(crate::anthropic::ANTHROPIC_VERSION);
-
-		let body = serde_json::to_vec(req).map_err(AIError::RequestMarshal)?;
-		let mut body: serde_json::Map<String, serde_json::Value> =
-			serde_json::from_slice(&body).map_err(AIError::RequestMarshal)?;
-
-		// Remove the model field because its in the URL path not the body
-		body.remove("model");
-
-		// AWS Bedrock's count-tokens endpoint wraps InvokeModel, which requires a valid
-		// Anthropic Messages API request. The `max_tokens` parameter is required by Anthropic's API.
-		// We set it to 1 (the minimum valid value) since token counting doesn't generate output.
-		body
-			.entry("max_tokens")
-			.or_insert(serde_json::Value::Number(1.into()));
-		body
-			.entry("anthropic_version")
-			.or_insert(serde_json::Value::String(anthropic_version.into()));
-
-		let body_json = serde_json::to_vec(&body).map_err(AIError::RequestMarshal)?;
-		let body_b64 = base64::engine::general_purpose::STANDARD.encode(&body_json);
-
-		let xlated = types::bedrock::CountTokensRequest {
-			input: types::bedrock::CountTokensInputInvokeModel {
-				invoke_model: types::bedrock::InvokeModelBody { body: body_b64 },
-			},
-		};
-		serde_json::to_vec(&xlated).map_err(AIError::RequestMarshal)
-	}
-}
-
 pub use helpers::filter_native_beta_header;
 
 mod helpers {
-	use std::collections::HashMap;
+	use std::collections::{HashMap, HashSet};
 	use std::sync::LazyLock;
+
+	use itertools::Itertools;
 
 	use crate::AIError;
 	use crate::types::completions::typed::PromptCacheBreakpointParam;
@@ -4000,13 +4008,15 @@ mod helpers {
 	use crate::types::responses::typed::PromptCacheBreakpointConfig;
 
 	// Betas Bedrock accepts (Runtime, Mantle, and Converse); it rejects any other value. Checked
-	// against Bedrock 2026-10-19. Native Anthropic Messages requests pass betas through unless
-	// AGENTGATEWAY_BEDROCK_ANTHROPIC_BETA_HEADERS is set; Converse always filters.
+	// against Bedrock 2026-11-15. AGENTGATEWAY_BEDROCK_ANTHROPIC_BETA_HEADERS replaces this list,
+	// and `default` in it expands to this list.
 	const DEFAULT_ALLOWED_BETA_HEADERS: &[&str] = &[
 		"afk-mode-2026-01-31",
 		"auto-mode-classifier-2026-07-16",
 		"claude-code-20250219",
 		"compact-2026-01-12",
+		"compact-2026-09-04",
+		"computer-use-2024-10-22",
 		"computer-use-2025-01-24",
 		"computer-use-2025-11-24",
 		"context-1m-2025-08-07",
@@ -4015,11 +4025,16 @@ mod helpers {
 		"dev-full-thinking-2025-05-14",
 		"effort-2025-11-24",
 		"fallback-credit-2026-06-01",
+		"fallback-credit-2026-07-01",
+		"fast-mode-2026-02-01",
 		"fine-grained-tool-streaming-2025-05-14",
+		"inline-tools-2026-09-15",
 		"interleaved-thinking-2025-05-14",
 		"mid-conversation-output-config-2026-07-01",
 		"mid-conversation-system-2026-04-07",
+		"mid-conversation-system-clear-at-2026-08-21",
 		"mid-conversation-tool-changes-2026-07-01",
+		"model-context-window-exceeded-2025-08-26",
 		"output-128k-2025-02-19",
 		"pdfs-2024-09-25",
 		"per-turn-control-2026-07-01",
@@ -4027,6 +4042,8 @@ mod helpers {
 		"structured-outputs-2025-11-13",
 		"structured-outputs-2025-12-15",
 		"task-budgets-2026-03-13",
+		"thinking-binding-controls-2026-08-01",
+		"thinking-display-updates-2026-08-18",
 		"thinking-token-count-2026-05-13",
 		"token-counting-2024-11-01",
 		"token-efficient-tools-2025-02-19",
@@ -4035,13 +4052,20 @@ mod helpers {
 		"web-search-2025-03-05",
 	];
 	// Accepted on the Anthropic Messages APIs, but rejected by Converse.
-	const CONVERSE_UNSUPPORTED_BETA_HEADERS: &[&str] =
-		&["compact-2026-01-12", "tool-search-tool-2025-10-19"];
+	const CONVERSE_UNSUPPORTED_BETA_HEADERS: &[&str] = &[
+		"compact-2026-01-12",
+		"compact-2026-09-04",
+		"tool-search-tool-2025-10-19",
+	];
+	// First-party Anthropic betas that Bedrock splits into its own: advanced tool use is tool search
+	// plus tool use examples there (programmatic tool calling has no Bedrock beta).
+	const BEDROCK_BETA_HEADER_NAMES: &[(&str, &[&str])] = &[(
+		"advanced-tool-use-2025-11-20",
+		&["tool-search-tool-2025-10-19", "tool-examples-2025-10-29"],
+	)];
 	const ALLOWED_BETA_HEADERS_ENV: &str = "AGENTGATEWAY_BEDROCK_ANTHROPIC_BETA_HEADERS";
 	const DEFAULT_SENTINEL: &str = "default";
 
-	static FILTER_NATIVE_BETA_HEADERS: LazyLock<bool> =
-		LazyLock::new(|| std::env::var_os(ALLOWED_BETA_HEADERS_ENV).is_some());
 	static ALLOWED_BETA_HEADERS: LazyLock<Vec<String>> = LazyLock::new(|| {
 		let default_allowed_beta_headers = || {
 			DEFAULT_ALLOWED_BETA_HEADERS
@@ -4098,8 +4122,8 @@ mod helpers {
 
 	pub fn cache_creation(usage: &bedrock::TokenUsage) -> Option<CacheCreation> {
 		(!usage.cache_details.is_empty()).then(|| CacheCreation {
-			ephemeral_5m_input_tokens: usage.cache_write_input_tokens_for("5m"),
-			ephemeral_1h_input_tokens: usage.cache_write_input_tokens_for("1h"),
+			ephemeral_5m_input_tokens: Some(usage.cache_write_input_tokens_for("5m").unwrap_or_default()),
+			ephemeral_1h_input_tokens: Some(usage.cache_write_input_tokens_for("1h").unwrap_or_default()),
 		})
 	}
 
@@ -4156,7 +4180,7 @@ mod helpers {
 
 	impl CachePoint for Option<&CacheControlEphemeral> {
 		fn cache_point(self) -> Option<bedrock::CachePointBlock> {
-			let CacheControlEphemeral::Ephemeral { ttl } = self?;
+			let CacheControlEphemeral::Ephemeral { ttl, .. } = self?;
 			Some(bedrock::CachePointBlock {
 				ttl: ttl.clone(),
 				..create_cache_point()
@@ -4382,31 +4406,30 @@ mod helpers {
 		Some(bedrock::ServiceTier { tier_type })
 	}
 
-	/// Allowed betas for Converse's `additionalModelRequestFields.anthropic_beta`.
-	pub fn extract_beta_headers(
-		headers: &http::HeaderMap,
-	) -> Result<Option<Vec<serde_json::Value>>, AIError> {
-		let features = allowed_beta_headers(headers, |feature| {
-			!CONVERSE_UNSUPPORTED_BETA_HEADERS.contains(&feature)
-		})?;
-		if features.is_empty() {
-			return Ok(None);
-		}
-		Ok(Some(
-			features.into_iter().map(serde_json::Value::from).collect(),
-		))
+	/// Betas for Converse's `additionalModelRequestFields.anthropic_beta`.
+	/// A client header that is not valid text is ignored.
+	pub fn converse_betas<'a>(
+		headers: Option<&'a http::HeaderMap>,
+		required: Option<&'static str>,
+	) -> Vec<&'a str> {
+		let requested = headers
+			.and_then(|headers| beta_headers(headers, |_| true).ok())
+			.unwrap_or_default();
+		requested
+			.into_iter()
+			.chain(required)
+			.filter(|feature| {
+				ALLOWED_BETA_HEADERS.iter().any(|f| f == feature)
+					&& !CONVERSE_UNSUPPORTED_BETA_HEADERS.contains(feature)
+			})
+			.unique()
+			.collect()
 	}
 
-	/// Drops `anthropic-beta` values from a native Anthropic Messages request: `oauth-*` (Claude Code
-	/// OAuth logins), which Bedrock rejects, and, when the allowlist is explicitly configured, values
-	/// outside it.
+	/// Drops `anthropic-beta` values outside the allowlist from a native Anthropic Messages request,
+	/// since Bedrock rejects the whole request for any value it does not support.
 	pub fn filter_native_beta_header(headers: &mut http::HeaderMap) -> Result<(), AIError> {
-		let joined = beta_headers(headers, |f| {
-			!f.is_empty()
-				&& !f.starts_with("oauth-")
-				&& (!*FILTER_NATIVE_BETA_HEADERS || ALLOWED_BETA_HEADERS.iter().any(|a| a == f))
-		})?
-		.join(",");
+		let joined = allowed_beta_headers(headers)?.join(",");
 		headers.remove("anthropic-beta");
 		if !joined.is_empty() {
 			let value = http::HeaderValue::from_str(&joined)
@@ -4416,35 +4439,43 @@ mod helpers {
 		Ok(())
 	}
 
-	/// Comma-separated `anthropic-beta` values, across all headers, that are in the allowlist and
-	/// pass `filter`.
-	fn allowed_beta_headers(
-		headers: &http::HeaderMap,
-		filter: impl Fn(&str) -> bool,
-	) -> Result<Vec<&str>, AIError> {
+	/// Comma-separated `anthropic-beta` values, across all headers, that are in the allowlist.
+	fn allowed_beta_headers(headers: &http::HeaderMap) -> Result<Vec<&str>, AIError> {
 		beta_headers(headers, |feature| {
-			ALLOWED_BETA_HEADERS.iter().any(|f| f == feature) && filter(feature)
+			ALLOWED_BETA_HEADERS.iter().any(|f| f == feature)
 		})
 	}
 
-	/// Comma-separated `anthropic-beta` values, across all headers, that pass `filter`.
+	/// Comma-separated `anthropic-beta` values, across all headers, mapped to their Bedrock names,
+	/// deduplicated, and passing `filter`.
 	fn beta_headers(
 		headers: &http::HeaderMap,
 		filter: impl Fn(&str) -> bool,
 	) -> Result<Vec<&str>, AIError> {
 		let mut features = Vec::new();
+		let mut seen = HashSet::new();
 		for value in headers.get_all("anthropic-beta") {
 			let header_str = value
 				.to_str()
 				.map_err(|_| AIError::MissingField("Invalid anthropic-beta header value".into()))?;
-			features.extend(
-				header_str
-					.split(',')
-					.map(str::trim)
-					.filter(|feature| filter(feature)),
-			);
+			for feature in header_str.split(',').map(str::trim) {
+				for feature in bedrock_beta_header_names(feature) {
+					if filter(feature) && seen.insert(feature) {
+						features.push(feature);
+					}
+				}
+			}
 		}
 		Ok(features)
+	}
+
+	fn bedrock_beta_header_names(feature: &str) -> impl Iterator<Item = &str> {
+		let mapped: Option<&[&str]> = BEDROCK_BETA_HEADER_NAMES
+			.iter()
+			.find(|(anthropic, _)| *anthropic == feature)
+			.map(|(_, bedrock)| *bedrock);
+		let unmapped = mapped.is_none().then_some(feature);
+		mapped.unwrap_or_default().iter().copied().chain(unmapped)
 	}
 
 	pub fn generate_anthropic_message_id() -> String {
@@ -4759,6 +4790,8 @@ impl ConverseResponseAdapter {
 					code: responsest::ResponseErrorCode::Other("content_filter".to_string()),
 					message: "Content filtered by guardrails".to_string(),
 					misalignment: None,
+					param: None,
+					r#type: None,
 				})
 			},
 			_ => None,
