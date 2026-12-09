@@ -2337,6 +2337,37 @@ fn msg_tool_result_with_image_is_rejected() {
 }
 
 #[test]
+fn msg_tool_result_tool_reference_becomes_tool_name_text() {
+	// Claude Code's ToolSearch answers with `tool_reference` blocks. Gemini's functionResponse
+	// carries text only, so the reference is sent as the tool name, as conversion::bedrock and the
+	// Completions IR do.
+	let g = to_gemini_msg(json!({
+		"model": "gemini-2.5-pro",
+		"max_tokens": 1024,
+		"messages": [
+			{ "role": "user", "content": "Find the Jira tool." },
+			{ "role": "assistant", "content": [
+				{ "type": "tool_use", "id": "toolu_1", "name": "ToolSearch",
+					"input": { "query": "jira" } }
+			]},
+			{ "role": "user", "content": [
+				{ "type": "tool_result", "tool_use_id": "toolu_1", "content": [
+					{ "type": "tool_reference", "tool_name": "mcp__jira__get_issue" }
+				]}
+			]}
+		],
+		"tools": [{ "name": "ToolSearch", "input_schema": { "type": "object" } }]
+	}));
+
+	let fr = &g["contents"][2]["parts"][0]["functionResponse"];
+	assert_eq!(fr["name"], "ToolSearch", "got: {g}");
+	assert_eq!(
+		fr["response"]["content"], "mcp__jira__get_issue",
+		"got: {g}"
+	);
+}
+
+#[test]
 fn msg_empty_text_block_is_dropped() {
 	// Vertex rejects an empty text parameter. Anthropic clients send `{"type":"text","text":""}`
 	// as a placeholder; the assistant arm already guarded this, the user arm did not.
