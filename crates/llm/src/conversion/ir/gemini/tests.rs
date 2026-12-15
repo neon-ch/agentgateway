@@ -164,7 +164,8 @@ fn sends_messages_thinking(#[case] model: &str, #[case] thinking: Value, #[case]
 		{"role": "system", "content": "late"},
 		{"role": "user", "content": "b"},
 	]),
-	json!([{"role": "user", "parts": [{"text": "a"}, {"text": "b"}]}]),
+	// A later system turn stays in place, so the prefix before it is stable across calls.
+	json!([{"role": "user", "parts": [{"text": "a"}, {"text": "late"}, {"text": "b"}]}]),
 )]
 fn fills_contents(#[case] messages: Value, #[case] expected: Value) {
 	let (request, _) =

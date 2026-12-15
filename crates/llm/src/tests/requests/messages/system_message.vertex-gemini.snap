@@ -28,6 +28,9 @@ info:
           },
           {
             "text": "hola"
+          },
+          {
+            "text": "The following skills are available for use."
           }
         ]
       }
@@ -35,7 +38,7 @@ info:
     "systemInstruction": {
       "parts": [
         {
-          "text": "Answer in Spanish.\nThe following skills are available for use."
+          "text": "Answer in Spanish."
         }
       ]
     },
